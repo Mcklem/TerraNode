@@ -72,6 +72,13 @@ byte detachedServos[MAX_SERVOS];
 byte detachedServoCount = 0;
 byte servoCount = 0;
 
+// [TN-HW-05] Cyber-Physical Autonomous Hard Stop Invariant
+// Microcontroller fail-safe: Force shutdown if any output pin is energized continuously > 15 minutes (900,000 ms)
+#define HARD_STOP_MAX_RUNTIME_MS 900000UL
+#define HARD_STOP_COOLDOWN_MS    30000UL
+unsigned long pinTurnedOnMillis[TOTAL_PINS] = {0};
+unsigned long pinCooldownUntilMillis[TOTAL_PINS] = {0};
+
 boolean isResetting = false;
 
 void setPinModeCallback(byte, int);
@@ -149,6 +156,13 @@ void disableI2CPins() {
 
 void readAndReportData(byte address, int theRegister, byte numBytes, byte stopTX) {
   if (!isNodeAuthenticated) return;
+
+  // [TN-HW-01] Clamp numBytes to prevent buffer overflow (OOB write) in i2cRxData[64]
+  const byte maxAllowed = sizeof(i2cRxData) - 2;
+  if (numBytes > maxAllowed) {
+    numBytes = maxAllowed;
+  }
+
   if (theRegister != I2C_REGISTER_NOT_SPECIFIED) {
     Wire.beginTransmission(address);
     wireWrite((byte)theRegister);
@@ -164,6 +178,10 @@ void readAndReportData(byte address, int theRegister, byte numBytes, byte stopTX
   } else if (numBytes > Wire.available()) {
     Firmata.sendString("I2C: Too few bytes received");
     numBytes = Wire.available();
+  }
+  // [TN-HW-01] Ensure numBytes does not exceed buffer capacity after checking Wire.available()
+  if (numBytes > maxAllowed) {
+    numBytes = maxAllowed;
   }
 
   i2cRxData[0] = address;
@@ -265,6 +283,19 @@ void setPinValueCallback(byte pin, int value) {
   if (!isNodeAuthenticated) return;
   if (pin < TOTAL_PINS && IS_PIN_DIGITAL(pin)) {
     if (Firmata.getPinMode(pin) == OUTPUT) {
+      // [TN-HW-05] Cyber-Physical Autonomous Hard Stop & Cooldown check
+      unsigned long now = millis();
+      if (value != 0) {
+        if (now < pinCooldownUntilMillis[pin]) {
+          Firmata.sendString("HARD_STOP: Pin is in cooldown period");
+          return;
+        }
+        if (pinTurnedOnMillis[pin] == 0) {
+          pinTurnedOnMillis[pin] = now;
+        }
+      } else {
+        pinTurnedOnMillis[pin] = 0;
+      }
       Firmata.setPinState(pin, value);
       digitalWrite(PIN_TO_DIGITAL(pin), value);
     }
@@ -290,6 +321,7 @@ void analogWriteCallback(byte pin, int value) {
 void digitalWriteCallback(byte port, int value) {
   if (!isNodeAuthenticated) return;
   byte pin, lastPin, pinValue, mask = 1, pinWriteMask = 0;
+  unsigned long now = millis();
   if (port < TOTAL_PORTS) {
     lastPin = port * 8 + 8;
     if (lastPin > TOTAL_PINS) lastPin = TOTAL_PINS;
@@ -297,7 +329,20 @@ void digitalWriteCallback(byte port, int value) {
       if (IS_PIN_DIGITAL(pin)) {
         if (Firmata.getPinMode(pin) == OUTPUT || Firmata.getPinMode(pin) == INPUT) {
           pinValue = ((byte)value & mask) ? 1 : 0;
-          if (Firmata.getPinMode(pin) == OUTPUT) pinWriteMask |= mask;
+          if (Firmata.getPinMode(pin) == OUTPUT) {
+            // [TN-HW-05] Cyber-Physical Autonomous Hard Stop & Cooldown check
+            if (pinValue == 1) {
+              if (now < pinCooldownUntilMillis[pin]) {
+                pinValue = 0;
+                value &= ~mask;
+              } else if (pinTurnedOnMillis[pin] == 0) {
+                pinTurnedOnMillis[pin] = now;
+              }
+            } else {
+              pinTurnedOnMillis[pin] = 0;
+            }
+            pinWriteMask |= mask;
+          }
           Firmata.setPinState(pin, pinValue);
         }
       }
@@ -502,8 +547,9 @@ void sysexCallback(byte command, byte argc, byte *argv) {
                 break;
               }
             }
+            // [TN-HW-02] Prevent OOB read by ensuring i + 1 < I2C_MAX_QUERIES
             for (byte i = queryIndexToSkip; i < queryIndex + 1; i++) {
-              if (i < I2C_MAX_QUERIES) {
+              if (i + 1 < I2C_MAX_QUERIES) {
                 query[i].addr = query[i + 1].addr;
                 query[i].reg = query[i + 1].reg;
                 query[i].bytes = query[i + 1].bytes;
@@ -549,6 +595,9 @@ void systemResetCallback() {
   }
 
   for (byte i = 0; i < TOTAL_PINS; i++) {
+    // [TN-HW-05] Reset continuous runtime and cooldown tracking on system reset
+    pinTurnedOnMillis[i] = 0;
+    pinCooldownUntilMillis[i] = 0;
     if (IS_PIN_ANALOG(i)) {
       setPinModeCallback(i, PIN_MODE_ANALOG);
     } else if (IS_PIN_DIGITAL(i)) {
@@ -633,6 +682,24 @@ void loop() {
   if (isNodeAuthenticated && (millis() - lastTrafficMillis > WATCHDOG_TIMEOUT_MS)) {
     isNodeAuthenticated = false;
     systemResetCallback();
+  }
+
+  // [TN-HW-05] Cyber-Physical Autonomous Hard Stop Invariant
+  // If any output pin has been continuously energized for > HARD_STOP_MAX_RUNTIME_MS (15 min),
+  // autonomous safety logic cuts power immediately and starts a 30s cooldown.
+  unsigned long hardStopNow = millis();
+  for (byte p = 0; p < TOTAL_PINS; p++) {
+    if (IS_PIN_DIGITAL(p) && Firmata.getPinMode(p) == OUTPUT) {
+      if (pinTurnedOnMillis[p] != 0 && (hardStopNow - pinTurnedOnMillis[p] > HARD_STOP_MAX_RUNTIME_MS)) {
+        digitalWrite(PIN_TO_DIGITAL(p), LOW);
+        Firmata.setPinState(p, 0);
+        pinTurnedOnMillis[p] = 0;
+        pinCooldownUntilMillis[p] = hardStopNow + HARD_STOP_COOLDOWN_MS;
+        Firmata.sendString("HARD_STOP: Invariant violated (output pin active > 15m). Forced LOW.");
+      }
+    } else {
+      pinTurnedOnMillis[p] = 0;
+    }
   }
 
   currentMillis = millis();

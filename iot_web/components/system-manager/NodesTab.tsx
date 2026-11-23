@@ -163,7 +163,9 @@ export function NodesTab({
     onChange(updated)
   }
 
-  const toggleSecretReveal = async (nodeId: string) => {
+  // [TN-FE-01] Frontend Defense-in-Depth against In-Memory Credential Exfiltration
+  // Existing saved node auth keys remain masked and are never retrieved unmasked over the wire.
+  const toggleSecretReveal = (nodeId: string) => {
     if (revealedSecrets[nodeId]) {
       setRevealedSecrets((prev) => ({ ...prev, [nodeId]: false }))
       return
@@ -172,29 +174,13 @@ export function NodesTab({
     const node = nodes[nodeId]
     const isMasked = !node?.auth_key || node.auth_key.includes('•') || node.auth_key.includes('*')
 
-    if (!isMasked && node?.auth_key) {
-      setUnmaskedKeys((prev) => ({ ...prev, [nodeId]: node.auth_key || '' }))
-      setRevealedSecrets((prev) => ({ ...prev, [nodeId]: true }))
+    if (isMasked) {
+      // Do not pull unmasked keys over the network into browser state
       return
     }
 
-    if (unmaskedKeys[nodeId] !== undefined) {
-      setRevealedSecrets((prev) => ({ ...prev, [nodeId]: true }))
-      return
-    }
-
-    try {
-      setLoadingKey((prev) => ({ ...prev, [nodeId]: true }))
-      const res = await fetchConfig(false)
-      const secret = res.config.nodes?.[nodeId]?.auth_key || ''
-      setUnmaskedKeys((prev) => ({ ...prev, [nodeId]: secret }))
-      setRevealedSecrets((prev) => ({ ...prev, [nodeId]: true }))
-    } catch (e) {
-      console.error('Error fetching unmasked auth_key:', e)
-      setRevealedSecrets((prev) => ({ ...prev, [nodeId]: true }))
-    } finally {
-      setLoadingKey((prev) => ({ ...prev, [nodeId]: false }))
-    }
+    // Newly entered key: allow toggling visibility
+    setRevealedSecrets((prev) => ({ ...prev, [nodeId]: true }))
   }
 
   const availableDrivers = schema?.supported_drivers || [

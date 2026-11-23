@@ -151,10 +151,20 @@ def create_app() -> FastAPI:
         )
 
     # API Secret Key Authentication Middleware
-    # In development mode, authentication is disabled by default to facilitate local DX and testing
-    enforce_auth = settings.api_secret_key and (
-        settings.environment != "development" or os.getenv("ENFORCE_DEV_AUTH", "false").lower() in ("true", "1")
+    # [TN-BE-01] Safe Host Binding & Authentication Enforcement
+    # In development mode, authentication is permissive on localhost (127.0.0.1) to facilitate local DX and testing.
+    # When running on external interfaces (0.0.0.0) with auth disabled, a security warning is emitted.
+    enforce_auth = bool(settings.api_secret_key) and (
+        settings.environment != "development"
+        or os.getenv("ENFORCE_DEV_AUTH", "false").lower() in ("true", "1")
     )
+    if settings.api_host in ("0.0.0.0", "::") and not enforce_auth:
+        from utils.logging import get_logger
+        get_logger("API").warning(
+            "[TN-BE-01] SECURITY WARNING: API is bound to external interface '%s' with authentication disabled. "
+            "Set ENFORCE_DEV_AUTH=true or ENVIRONMENT=production to protect endpoints.",
+            settings.api_host,
+        )
     if enforce_auth:
         from fastapi import Request
         from fastapi.responses import JSONResponse

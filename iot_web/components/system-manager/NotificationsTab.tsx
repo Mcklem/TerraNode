@@ -137,47 +137,31 @@ export function NotificationsTab({ notifications, onChange }: NotificationsTabPr
     })
   }
 
-  const toggleShowSecret = async (field: 'telegram_bot' | 'email_pass') => {
+  // [TN-FE-01] Frontend Defense-in-Depth against In-Memory Credential Exfiltration
+  // Existing saved secrets remain masked and are never retrieved unmasked over the wire into client state.
+  // The toggle button only reveals newly typed values entered directly by the user.
+  const toggleShowSecret = (field: 'telegram_bot' | 'email_pass') => {
     // If currently visible, hide it
     if (showTokens[field]) {
       setShowTokens((prev) => ({ ...prev, [field]: false }))
       return
     }
 
-    // Check if we already have the unmasked value cached in state
-    if (revealedSecrets[field] !== undefined) {
-      setShowTokens((prev) => ({ ...prev, [field]: true }))
-      return
-    }
-
     const currentVal = field === 'telegram_bot' ? telegramCfg.bot_token : emailCfg.password
     const isMasked = !currentVal || currentVal.includes('•') || currentVal.includes('*')
 
-    // If the user already typed a plaintext value that is not masked, use it directly
-    if (!isMasked && currentVal) {
-      setRevealedSecrets((prev) => ({ ...prev, [field]: currentVal }))
-      setShowTokens((prev) => ({ ...prev, [field]: true }))
+    // If already masked in backend, do not pull plaintext across network into client memory
+    if (isMasked) {
+      setTestResult({
+        channel: field === 'telegram_bot' ? 'telegram' : 'email',
+        success: false,
+        message: 'Por seguridad, las credenciales guardadas son de solo escritura y no se transfieren al navegador. Escribe un nuevo valor para sobrescribirlo.',
+      })
       return
     }
 
-    // Otherwise, fetch the unmasked secret from the server
-    try {
-      setLoadingSecret((prev) => ({ ...prev, [field]: true }))
-      const res = await fetchConfig(false)
-      let secret = ''
-      if (field === 'telegram_bot') {
-        secret = res.config.notifications?.telegram?.bot_token || ''
-      } else if (field === 'email_pass') {
-        secret = res.config.notifications?.email?.password || ''
-      }
-      setRevealedSecrets((prev) => ({ ...prev, [field]: secret }))
-      setShowTokens((prev) => ({ ...prev, [field]: true }))
-    } catch (err) {
-      console.error('Error fetching unmasked secret:', err)
-      setShowTokens((prev) => ({ ...prev, [field]: true }))
-    } finally {
-      setLoadingSecret((prev) => ({ ...prev, [field]: false }))
-    }
+    // User entered a new plaintext value: allow toggling visibility
+    setShowTokens((prev) => ({ ...prev, [field]: true }))
   }
 
   // Live test dispatcher

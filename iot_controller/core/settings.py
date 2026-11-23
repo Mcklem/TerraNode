@@ -31,7 +31,9 @@ class Settings:
 
     # FastAPI Web Service settings
     enable_api: bool = os.getenv("ENABLE_API", "false").lower() in ("true", "1", "yes")
-    api_host: str = os.getenv("API_HOST", "0.0.0.0")
+    # [TN-BE-01] Safe default host binding: restricts API to local machine (127.0.0.1) by default.
+    # To expose externally, API_HOST=0.0.0.0 must be explicitly specified alongside API_SECRET_KEY.
+    api_host: str = os.getenv("API_HOST", "127.0.0.1")
     api_port: int = int(os.getenv("API_PORT", "8000"))
     api_secret_key: Optional[str] = os.getenv("API_SECRET_KEY", "").strip() or None
     environment: str = os.getenv("ENVIRONMENT", "development").lower()
