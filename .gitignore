@@ -5,6 +5,8 @@ secrets.h
 !secrets.example.h
 .env
 .env.local
+.env.bak
+.env.*.bak
 *.pem
 *.key
 
@@ -29,6 +31,10 @@ dist/
 # SQLite runtime files
 *.db-wal
 *.db-shm
+
+# Configuration backups
+iot_controller/config/backups/*
+!iot_controller/config/backups/.gitkeep
 
 # Firmware Studio builds and workspaces
 iot_hardware/firmware/.workspaces/

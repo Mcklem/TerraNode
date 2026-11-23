@@ -1,9 +1,16 @@
 import os
 import logging
 from dataclasses import dataclass
+from typing import Optional
 from dotenv import load_dotenv
 
-load_dotenv()
+# Search for .env in iot_controller directory first, then fallback to current directory
+_controller_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_env_path = os.path.join(_controller_dir, ".env")
+if os.path.exists(_env_path):
+    load_dotenv(_env_path)
+else:
+    load_dotenv()
 
 
 @dataclass
@@ -24,8 +31,17 @@ class Settings:
 
     # FastAPI Web Service settings
     enable_api: bool = os.getenv("ENABLE_API", "false").lower() in ("true", "1", "yes")
-    api_host: str = os.getenv("API_HOST", "0.0.0.0")
+    # [TN-BE-01] Safe default host binding: restricts API to local machine (127.0.0.1) by default.
+    # To expose externally, API_HOST=0.0.0.0 must be explicitly specified alongside API_SECRET_KEY.
+    api_host: str = os.getenv("API_HOST", "127.0.0.1")
     api_port: int = int(os.getenv("API_PORT", "8000"))
+    api_secret_key: Optional[str] = os.getenv("API_SECRET_KEY", "").strip() or None
+    environment: str = os.getenv("ENVIRONMENT", "development").lower()
+    cors_origins: str = os.getenv("CORS_ORIGINS", "")
+
+    # Storage retention settings
+    data_retention_days: int = int(os.getenv("DATA_RETENTION_DAYS", "30"))
+    db_auto_purge: bool = os.getenv("DB_AUTO_PURGE", "true").lower() in ("true", "1", "yes")
 
     # MCP (Model Context Protocol) Server settings
     enable_mcp: bool = os.getenv("ENABLE_MCP", "false").lower() in ("true", "1", "yes")

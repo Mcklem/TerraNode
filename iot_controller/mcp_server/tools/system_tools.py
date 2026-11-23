@@ -92,6 +92,24 @@ def register_system_tools(mcp: Any) -> None:
         if not cfg:
             return json.dumps({"error": f"Rule '{rule_id}' not found."})
 
+        # [TN-AI-02] Safety Guardrail: Prevent AI agents from autonomously disabling safety-critical rules
+        # Rules designated as safety_critical or containing critical protection invariants require Human-in-the-Loop (HITL).
+        is_currently_enabled = cfg.get("enabled", True)
+        target_state = enabled if enabled is not None else not is_currently_enabled
+        is_safety_critical = (
+            cfg.get("safety_critical", False)
+            or any(kw in rule_id.lower() for kw in ("safety", "protect", "helada", "frost", "inundacion", "flood", "emergency"))
+        )
+
+        if is_safety_critical and not target_state:
+            return json.dumps({
+                "error": f"Safety Invariant Violation: Rule '{rule_id}' is designated as safety-critical. "
+                         "AI agents are prohibited from disabling safety-critical rules without Human-in-the-Loop (HITL) approval.",
+                "rule_id": rule_id,
+                "safety_critical": True,
+                "action_blocked": True,
+            })
+
         if enabled is not None:
             cfg["enabled"] = enabled
             if not enabled:
