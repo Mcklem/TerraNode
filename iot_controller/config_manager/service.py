@@ -4,6 +4,8 @@ import shutil
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple, Union
+from batteries.models import BATTERY_PROPERTIES
+from batteries.registry import BATTERY_PROVIDER_REGISTRY
 from config_manager.backup_manager import BackupManager
 from config_manager.diff_engine import DiffEngine
 from config_manager.env_manager import EnvSecretManager, EnvSecurityError
@@ -126,6 +128,7 @@ class ConfigManagerService:
         counts = {
             "nodes": len(norm.get("nodes", {})),
             "devices": len(norm.get("devices", {})),
+            "batteries": len(norm.get("batteries", {}) or {}),
             "rules": len(norm.get("rules", {})),
             "schedules": len(norm.get("schedules", {})),
         }
@@ -428,4 +431,6 @@ class ConfigManagerService:
             "comparison_operators": sorted(list(VALID_OPERATORS)),
             "notification_channels": ["email", "telegram", "webhook", "all"],
             "webhook_methods": ["GET", "POST", "PUT"],
+            "battery_providers": BATTERY_PROVIDER_REGISTRY.metadata_map(),
+            "battery_properties": BATTERY_PROPERTIES,
         }

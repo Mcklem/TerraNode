@@ -1,3 +1,4 @@
+import html
 from typing import Any, Dict
 import httpx
 from services.notifications.models import NotificationPayload, NotificationResult
@@ -29,17 +30,19 @@ async def send_telegram(cfg: Dict[str, Any], payload: NotificationPayload) -> No
             error="Identificador de chat de Telegram no configurado (chat_id vacío).",
         )
 
-    # Format text
+    # Format text safely using HTML parse_mode so underscores in device/rule IDs
+    # (e.g. 'ecoworthy_solar_battery_01') and comparison operators ('<', '>') never
+    # break Telegram entity parsing.
     text_content = ""
     if payload.title:
-        text_content += f"*{payload.title}*\n\n"
-    text_content += payload.message
+        text_content += f"<b>{html.escape(str(payload.title))}</b>\n\n"
+    text_content += html.escape(str(payload.message))
 
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     body = {
         "chat_id": chat_id,
         "text": text_content,
-        "parse_mode": "Markdown",
+        "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
 

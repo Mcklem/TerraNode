@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react'
 import {
+  BatteryCharging,
   Bell,
   Calendar,
   CheckCircle2,
@@ -41,6 +42,7 @@ import { OverviewTab } from './OverviewTab'
 import { SystemSettingsTab } from './SystemSettingsTab'
 import { NodesTab } from './NodesTab'
 import { DevicesTab } from './DevicesTab'
+import { BatteriesTab } from './BatteriesTab'
 import { RulesTab } from './RulesTab'
 import { SchedulesTab } from './SchedulesTab'
 import { NotificationsTab } from './NotificationsTab'
@@ -49,6 +51,7 @@ import { HistoryTab } from './HistoryTab'
 
 export function SystemManager() {
   const [activeTab, setActiveTab] = useState<string>('overview')
+  const [initialRuleSource, setInitialRuleSource] = useState<string | undefined>(undefined)
 
   // Core Data
   const [config, setConfig] = useState<NormalizedConfig | null>(null)
@@ -102,6 +105,13 @@ export function SystemManager() {
   }
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      const tabParam = params.get('tab')
+      const sourceParam = params.get('source')
+      if (tabParam) setActiveTab(tabParam)
+      if (sourceParam) setInitialRuleSource(sourceParam)
+    }
     loadData()
   }, [])
 
@@ -283,6 +293,12 @@ export function SystemManager() {
     setVisualDirty(true)
   }
 
+  const handleUpdateBatteries = (newBats: any) => {
+    if (!config) return
+    setConfig({ ...config, batteries: newBats })
+    setVisualDirty(true)
+  }
+
   const handleUpdateRules = (newRules: any) => {
     if (!config) return
     setConfig({ ...config, rules: newRules })
@@ -350,6 +366,7 @@ export function SystemManager() {
     { id: 'system', label: 'Sistema', icon: Server },
     { id: 'nodes', label: 'Nodos', icon: Wifi, count: Object.keys(config?.nodes || {}).length },
     { id: 'devices', label: 'Dispositivos', icon: Cpu, count: Object.keys(config?.devices || {}).length },
+    { id: 'batteries', label: 'Baterías', icon: BatteryCharging, count: Object.keys(config?.batteries || {}).length },
     { id: 'rules', label: 'Reglas', icon: Sparkles, count: Object.keys(config?.rules || {}).length },
     { id: 'schedules', label: 'Horarios', icon: Calendar, count: Object.keys(config?.schedules || {}).length },
     {
@@ -477,10 +494,21 @@ export function SystemManager() {
               />
             )}
 
+            {activeTab === 'batteries' && (
+              <BatteriesTab
+                batteries={config?.batteries || {}}
+                devices={config?.devices || {}}
+                schema={schema}
+                onChange={handleUpdateBatteries}
+              />
+            )}
+
             {activeTab === 'rules' && (
               <RulesTab
                 rules={config?.rules || {}}
                 devices={config?.devices || {}}
+                batteries={config?.batteries || {}}
+                initialSource={initialRuleSource}
                 schema={schema}
                 webhooks={config?.notifications?.webhooks || {}}
                 onChange={handleUpdateRules}

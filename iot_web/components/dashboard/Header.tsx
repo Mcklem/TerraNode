@@ -1,12 +1,13 @@
 'use client'
 
 import Link from 'next/link'
-import { Cpu, Radio, RefreshCw, Settings2 } from 'lucide-react'
-import type { Health, TerraNode } from '@/lib/terranode-api'
+import { BatteryCharging, Cpu, Radio, RefreshCw, Settings2 } from 'lucide-react'
+import type { BatterySnapshot, Health, TerraNode } from '@/lib/terranode-api'
 
 interface HeaderProps {
   health: Health | null
   nodes: TerraNode[]
+  batteries?: BatterySnapshot[]
   devicesCount: number
   overridesCount: number
   hasError: boolean
@@ -17,6 +18,7 @@ interface HeaderProps {
 export function Header({
   health,
   nodes,
+  batteries = [],
   devicesCount,
   overridesCount,
   hasError,
@@ -26,6 +28,11 @@ export function Header({
   const connectedNodesCount =
     health?.connected_nodes ?? nodes.filter((n) => n.connected).length
   const totalNodesCount = health?.total_nodes ?? nodes.length
+  const socList = batteries
+    .map((b) => b.telemetry?.soc_percent)
+    .filter((v): v is number => typeof v === 'number')
+  const lowestSoc = socList.length > 0 ? Math.min(...socList) : null
+  const anyBatteryFault = batteries.some((b) => b.telemetry?.has_fault)
 
   return (
     <header className="topbar">
@@ -65,6 +72,23 @@ export function Header({
           <b className="accent-amber">{overridesCount}</b>
         </div>
 
+        {batteries.length > 0 && (
+          <Link href="/batteries" className="quick-stat hover:opacity-90 transition-opacity" title="Ver Centro de Baterías">
+            <span>BATTERY</span>
+            <b
+              className={
+                anyBatteryFault || (lowestSoc !== null && lowestSoc < 20)
+                  ? 'accent-rose'
+                  : lowestSoc !== null && lowestSoc < 50
+                  ? 'accent-amber'
+                  : ''
+              }
+            >
+              {lowestSoc !== null ? `${lowestSoc.toFixed(0)}%` : `${batteries.length}`}
+            </b>
+          </Link>
+        )}
+
         <button
           type="button"
           className="icon-button"
@@ -75,6 +99,15 @@ export function Header({
         >
           <RefreshCw size={18} className={isRefreshing ? 'animate-spin' : ''} />
         </button>
+
+        <Link
+          href="/batteries"
+          className="icon-button"
+          title="Centro de Baterías (BMS)"
+          aria-label="Centro de Baterías"
+        >
+          <BatteryCharging size={18} />
+        </Link>
 
         <Link
           href="/system-manager"

@@ -2,6 +2,7 @@
 
 import {
   Activity,
+  BatteryCharging,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react'
 import { useHistory } from '@/hooks/use-history'
 import { ActuatorsTable } from './ActuatorsTable'
+import { BatteriesHistoryTable } from './BatteriesHistoryTable'
 import { EventsHistoryTable } from './EventsHistoryTable'
 import { MeasurementsTable } from './MeasurementsTable'
 import { NodesHistoryTable } from './NodesHistoryTable'
@@ -28,6 +30,8 @@ export function HistorySection() {
     setLimit,
     deviceIdFilter,
     setDeviceIdFilter,
+    batteryIdFilter,
+    setBatteryIdFilter,
     nodeIdFilter,
     setNodeIdFilter,
     scheduleIdFilter,
@@ -40,6 +44,7 @@ export function HistorySection() {
     error,
     totals,
     measurementsData,
+    batteriesData,
     actuatorsData,
     nodesData,
     schedulesData,
@@ -50,6 +55,8 @@ export function HistorySection() {
   const currentTotal =
     activeTab === 'measurements'
       ? measurementsData.total
+      : activeTab === 'batteries'
+      ? batteriesData.total
       : activeTab === 'actuators'
       ? actuatorsData.total
       : activeTab === 'nodes'
@@ -98,6 +105,14 @@ export function HistorySection() {
 
           <button
             type="button"
+            className={`tab-item ${activeTab === 'batteries' ? 'active' : ''}`}
+            onClick={() => setActiveTab('batteries')}
+          >
+            <BatteryCharging size={15} /> Baterías ({totals.batteries})
+          </button>
+
+          <button
+            type="button"
             className={`tab-item ${activeTab === 'actuators' ? 'active' : ''}`}
             onClick={() => setActiveTab('actuators')}
           >
@@ -142,6 +157,15 @@ export function HistorySection() {
               records={measurementsData.records}
               deviceIdFilter={deviceIdFilter}
               onDeviceIdChange={setDeviceIdFilter}
+              loading={loading}
+            />
+          )}
+
+          {activeTab === 'batteries' && (
+            <BatteriesHistoryTable
+              records={batteriesData.records}
+              batteryIdFilter={batteryIdFilter}
+              onBatteryIdChange={setBatteryIdFilter}
               loading={loading}
             />
           )}

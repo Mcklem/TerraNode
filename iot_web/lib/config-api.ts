@@ -1,4 +1,4 @@
-import { apiFetch } from './terranode-api'
+import { apiFetch, type BatteryProviderMeta } from './terranode-api'
 
 export interface ValidationIssue {
   field: string
@@ -57,6 +57,7 @@ export interface ConfigStatus {
   counts: {
     nodes: number
     devices: number
+    batteries?: number
     rules: number
     schedules: number
   }
@@ -111,6 +112,15 @@ export interface RuleAction {
   message?: string
 }
 
+export interface BatteryConfig {
+  name?: string
+  provider: string
+  enabled?: boolean
+  poll_interval?: number
+  config?: Record<string, any>
+  [key: string]: any
+}
+
 export interface RuleConfig {
   enabled?: boolean
   retrigger?: boolean
@@ -121,6 +131,7 @@ export interface RuleConfig {
     property?: string
     operator: string
     value: any
+    hysteresis?: number
   }
   actions: RuleAction[]
 }
@@ -216,6 +227,7 @@ export interface NormalizedConfig {
   }
   nodes: Record<string, NodeConfig>
   devices: Record<string, DeviceConfig>
+  batteries?: Record<string, BatteryConfig>
   rules: Record<string, RuleConfig>
   schedules: Record<string, ScheduleConfig>
   notifications?: NotificationsConfig
@@ -261,6 +273,8 @@ export interface SchemaMetadata {
   >
   available_pins: string[]
   comparison_operators: string[]
+  battery_providers?: Record<string, BatteryProviderMeta>
+  battery_properties?: Record<string, string>
 }
 
 /* ==============================================================================

@@ -3,16 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   apiFetch,
+  fetchBatteries,
+  fetchBattery,
   fetchDevices,
   fetchHealth,
   fetchNodes,
   fetchOverrides,
+  reconnectBattery,
   restoreAllOverridesApi,
   fetchRules,
   fetchSchedules,
   toggleRule,
   toggleSchedule,
   triggerSchedule,
+  type BatterySnapshot,
   type Device,
   type Health,
   type Mode,
@@ -26,6 +30,7 @@ export function useTerraNode(pollIntervalMs = 2000) {
   const [health, setHealth] = useState<Health | null>(null)
   const [nodes, setNodes] = useState<TerraNode[]>([])
   const [devices, setDevices] = useState<Device[]>([])
+  const [batteries, setBatteries] = useState<BatterySnapshot[]>([])
   const [overrides, setOverrides] = useState<Override[]>([])
   const [schedules, setSchedules] = useState<ScheduleState[]>([])
   const [rules, setRules] = useState<RuleState[]>([])
@@ -55,13 +60,14 @@ export function useTerraNode(pollIntervalMs = 2000) {
     activeAbortController.current = abortController
 
     try {
-      const [h, n, d, o, s, r] = await Promise.all([
+      const [h, n, d, o, s, r, b] = await Promise.all([
         fetchHealth(abortController.signal),
         fetchNodes(abortController.signal),
         fetchDevices(abortController.signal),
         fetchOverrides(abortController.signal),
         fetchSchedules(abortController.signal).catch(() => []),
         fetchRules(abortController.signal).catch(() => []),
+        fetchBatteries(abortController.signal).catch(() => []),
       ])
 
       setHealth(h)
@@ -70,6 +76,7 @@ export function useTerraNode(pollIntervalMs = 2000) {
       setOverrides(o)
       setSchedules(Array.isArray(s) ? s : [])
       setRules(Array.isArray(r) ? r : [])
+      setBatteries(Array.isArray(b) ? b : [])
       setError('')
     } catch (e: any) {
       if (e?.name !== 'AbortError') {
@@ -327,10 +334,37 @@ export function useTerraNode(pollIntervalMs = 2000) {
     }
   }
 
+  const refreshBatteryAction = async (batteryId: string) => {
+    setBusyId(`bat-${batteryId}`)
+    try {
+      const updated = await fetchBattery(batteryId, true)
+      setBatteries((prev) => prev.map((b) => (b.id === batteryId ? updated : b)))
+      notify(`Lectura actualizada de batería '${batteryId}'`)
+    } catch (e: any) {
+      notify(e instanceof Error ? e.message : `No se pudo leer la batería '${batteryId}'`)
+    } finally {
+      setBusyId('')
+    }
+  }
+
+  const reconnectBatteryAction = async (batteryId: string) => {
+    setBusyId(`bat-${batteryId}`)
+    try {
+      const updated = await reconnectBattery(batteryId)
+      setBatteries((prev) => prev.map((b) => (b.id === batteryId ? updated : b)))
+      notify(`Reconexión completada para batería '${batteryId}'`)
+    } catch (e: any) {
+      notify(e instanceof Error ? e.message : `Error al reconectar batería '${batteryId}'`)
+    } finally {
+      setBusyId('')
+    }
+  }
+
   return {
     health,
     nodes,
     devices,
+    batteries,
     overrides,
     schedules,
     rules,
@@ -349,5 +383,7 @@ export function useTerraNode(pollIntervalMs = 2000) {
     toggleRuleAction,
     executeRawPinCommand,
     restoreAllOverrides,
+    refreshBatteryAction,
+    reconnectBatteryAction,
   }
 }

@@ -2,7 +2,7 @@ import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from api.routes import config, devices, events, firmware, health, history, nodes, notifications, overrides, rules, schedules
+from api.routes import batteries, config, devices, events, firmware, health, history, nodes, notifications, overrides, rules, schedules
 
 
 @asynccontextmanager
@@ -79,6 +79,13 @@ tags_metadata = [
         "description": (
             "Diagnósticos de salud operacional del sistema, estado de conexión de nodos, conteo de dispositivos y "
             "verificación de persistencia."
+        ),
+    },
+    {
+        "name": "Batteries",
+        "description": (
+            "Monitorización multi-proveedor de **baterías y BMS en modo solo lectura** (Eco-Worthy/JBD BLE, "
+            "HTTP/JSON genérico y simulador Mock), telemetría de celdas, alertas de protección y series históricas."
         ),
     },
     {
@@ -203,6 +210,7 @@ def create_app() -> FastAPI:
     app.include_router(history.router)
     app.include_router(rules.router)
     app.include_router(schedules.router)
+    app.include_router(batteries.router)
     app.include_router(firmware.router)
 
     # Mount MCP Server SSE router if enabled in settings

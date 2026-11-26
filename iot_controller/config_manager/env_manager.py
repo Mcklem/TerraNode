@@ -146,6 +146,22 @@ class EnvSecretManager:
                                     var_name = f"{clean_w}_{clean_h}"
                                     targets.append((("notifications", "webhooks", w_id, "headers", hk), var_name))
 
+        # 4. Battery provider sensitive config fields
+        batteries = model.get("batteries")
+        if isinstance(batteries, dict):
+            for bat_id, bat_cfg in batteries.items():
+                if isinstance(bat_cfg, dict):
+                    b_sub = bat_cfg.get("config")
+                    if isinstance(b_sub, dict):
+                        clean_b = re.sub(r"[^A-Z0-9]", "_", str(bat_id).upper())
+                        if not clean_b.startswith("BATTERY_"):
+                            clean_b = f"BATTERY_{clean_b}"
+                        for ck in b_sub.keys():
+                            if any(sec in str(ck).lower() for sec in ["token", "secret", "password", "api_key", "auth_key"]):
+                                clean_k = re.sub(r"[^A-Z0-9]", "_", str(ck).upper())
+                                var_name = f"{clean_b}_{clean_k}"[:64]
+                                targets.append((("batteries", bat_id, "config", ck), var_name))
+
         return targets
 
     def extract_and_sync_secrets(

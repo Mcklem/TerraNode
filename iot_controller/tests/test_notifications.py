@@ -77,6 +77,28 @@ class TestNotificationChannels(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Temperatura alta", call_kwargs["json"]["text"])
 
     @patch("httpx.AsyncClient.post")
+    async def test_telegram_channel_escapes_underscores_and_html_operators(self, mock_post):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"content-type": "application/json"}
+        mock_resp.json.return_value = {"ok": True, "result": {"message_id": 124}}
+        mock_post.return_value = mock_resp
+
+        cfg = {"bot_token": "12345:ABCDEF", "chat_id": "987654"}
+        payload = NotificationPayload(
+            title="Alerta de Regla <low_battery_alert>",
+            message="La bateria 'ecoworthy_solar_battery_01' se encuentra al 24.5% (umbral < 25)",
+            channel=NotificationChannel.TELEGRAM,
+        )
+        res = await send_telegram(cfg, payload)
+        self.assertTrue(res.success)
+        body = mock_post.call_args[1]["json"]
+        self.assertEqual(body["parse_mode"], "HTML")
+        self.assertIn("<b>Alerta de Regla &lt;low_battery_alert&gt;</b>", body["text"])
+        self.assertIn("ecoworthy_solar_battery_01", body["text"])
+        self.assertIn("(umbral &lt; 25)", body["text"])
+
+    @patch("httpx.AsyncClient.post")
     async def test_telegram_channel_api_error(self, mock_post):
         mock_resp = MagicMock()
         mock_resp.status_code = 400
@@ -347,6 +369,40 @@ class TestRuleEngineWithNotifications(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Recuperación", rec_payload.title)
         self.assertEqual(rec_payload.message, "Humedad normalizada en soil_01: 45%")
 
+        engine.stop()
+
+    async def test_rule_first_trigger_not_blocked_by_large_cooldown(self):
+        rules_cfg = {
+            "frost_alarm": {
+                "enabled": True,
+                "cooldown": 10_000_000,  # Larger than any monotonic loop uptime
+                "condition": {
+                    "device": "env_01",
+                    "property": "temperature",
+                    "operator": "<",
+                    "value": 0,
+                },
+                "actions": [
+                    {
+                        "type": "notification",
+                        "channel": "telegram",
+                        "title": "Helada",
+                        "message": "Temp baja: {value}",
+                    }
+                ],
+            }
+        }
+        engine = RuleEngine(
+            rules_cfg,
+            self.dev_mgr,
+            self.event_bus,
+            notification_service=self.notif_service,
+        )
+        engine.start()
+        await engine._on_device_value_changed(
+            Event(topic="device.value_changed", sender="env_01", payload={"id": "env_01", "temperature": -2.0})
+        )
+        self.assertEqual(self.notif_service.send.call_count, 1)
         engine.stop()
 
 

@@ -20,6 +20,10 @@ import {
   FirmwareManifestSchema,
   BuildRecordSchema,
   PaginatedFirmwareHistorySchema,
+  BatterySnapshotSchema,
+  BatteryProviderMetaSchema,
+  DiscoveredBatteryDeviceSchema,
+  PaginatedBatteriesHistorySchema,
   isSensor,
   isActuator,
   type Mode,
@@ -45,6 +49,20 @@ import {
   type FirmwareParameter,
   type BuildRecord,
   type PaginatedFirmwareHistory,
+  type BatteryStatus,
+  type ChargeState,
+  type BatteryProtectionFlag,
+  type BatteryMosfetState,
+  type BatteryCellMetrics,
+  type BatteryTelemetry,
+  type BatteryHealth,
+  type BatteryProviderCapabilities,
+  type BatterySnapshot,
+  type BatteryProviderField,
+  type BatteryProviderMeta,
+  type DiscoveredBatteryDevice,
+  type BatteryHistoryRecord,
+  type PaginatedBatteriesHistory,
 } from './schemas'
 
 export { isSensor, isActuator }
@@ -78,6 +96,20 @@ export type {
   FirmwareParameter,
   BuildRecord,
   PaginatedFirmwareHistory,
+  BatteryStatus,
+  ChargeState,
+  BatteryProtectionFlag,
+  BatteryMosfetState,
+  BatteryCellMetrics,
+  BatteryTelemetry,
+  BatteryHealth,
+  BatteryProviderCapabilities,
+  BatterySnapshot,
+  BatteryProviderField,
+  BatteryProviderMeta,
+  DiscoveredBatteryDevice,
+  BatteryHistoryRecord,
+  PaginatedBatteriesHistory,
 }
 
 
@@ -371,4 +403,81 @@ export const getFirmwareBinaryUrl = (buildId: string): string =>
 
 export const getFirmwareSourceUrl = (buildId: string): string =>
   `/api/terranode/firmware/builds/${encodeURIComponent(buildId)}/source`
+
+/* ==============================================================================
+ * BATTERY MONITORING API CLIENT FUNCTIONS (MULTI-PROVIDER READ-ONLY)
+ * ============================================================================== */
+
+export const fetchBatteryProviders = (signal?: AbortSignal) =>
+  apiFetch<BatteryProviderMeta[]>('/batteries/providers', z.array(BatteryProviderMetaSchema), { signal })
+
+export const discoverBatteries = (
+  provider = 'ecoworthy_ble',
+  timeout_s = 5.0,
+  name_filter?: string
+) =>
+  apiFetch<DiscoveredBatteryDevice[]>(
+    '/batteries/discover',
+    z.array(DiscoveredBatteryDeviceSchema),
+    {
+      method: 'POST',
+      body: JSON.stringify({ provider, timeout_s, name_filter: name_filter || undefined }),
+    }
+  )
+
+export const fetchBatteries = (signal?: AbortSignal) =>
+  apiFetch<BatterySnapshot[]>('/batteries', z.array(BatterySnapshotSchema), { signal })
+
+export const fetchBattery = (batteryId: string, refresh = false, signal?: AbortSignal) =>
+  apiFetch<BatterySnapshot>(
+    `/batteries/${encodeURIComponent(batteryId)}?refresh=${refresh}`,
+    BatterySnapshotSchema,
+    { signal }
+  )
+
+export const reconnectBattery = (batteryId: string) =>
+  apiFetch<BatterySnapshot>(
+    `/batteries/${encodeURIComponent(batteryId)}/reconnect`,
+    BatterySnapshotSchema,
+    { method: 'POST' }
+  )
+
+export const fetchBatteryHistory = (
+  batteryId: string,
+  hours?: number,
+  limit = 200,
+  offset = 0,
+  order: 'asc' | 'desc' = 'desc',
+  signal?: AbortSignal
+) => {
+  const params = new URLSearchParams()
+  if (hours !== undefined) params.append('hours', String(hours))
+  params.append('limit', String(limit))
+  params.append('offset', String(offset))
+  params.append('order', order)
+  return apiFetch<PaginatedBatteriesHistory>(
+    `/batteries/${encodeURIComponent(batteryId)}/history?${params.toString()}`,
+    PaginatedBatteriesHistorySchema,
+    { signal }
+  )
+}
+
+export const fetchBatteriesHistory = (
+  batteryId?: string,
+  limit = 50,
+  offset = 0,
+  signal?: AbortSignal,
+  order: 'asc' | 'desc' = 'desc'
+) => {
+  const params = new URLSearchParams()
+  if (batteryId) params.append('battery_id', batteryId)
+  params.append('limit', String(limit))
+  params.append('offset', String(offset))
+  params.append('order', order)
+  return apiFetch<PaginatedBatteriesHistory>(
+    `/history/batteries?${params.toString()}`,
+    PaginatedBatteriesHistorySchema,
+    { signal }
+  )
+}
 

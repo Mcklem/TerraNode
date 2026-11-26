@@ -8,6 +8,7 @@ from core.node_manager import NodeManager
 from core.settings import settings
 from storage.database import (
     ActuatorHistoryModel,
+    BatteryHistoryModel,
     Database,
     EventModel,
     MeasurementModel,
@@ -41,6 +42,7 @@ class StorageManager:
             self._retention_task = asyncio.create_task(self._retention_loop())
 
         self.event_bus.subscribe("device.value_changed", self._on_measurement)
+        self.event_bus.subscribe("battery.updated", self._on_battery_updated)
         self.event_bus.subscribe("command.executed", self._on_command_executed)
         self.event_bus.subscribe("node.status_changed", self._on_node_status_changed)
         self.event_bus.subscribe("schedule.triggered", self._on_schedule_event)
@@ -59,6 +61,7 @@ class StorageManager:
         self._running = False
 
         self.event_bus.unsubscribe("device.value_changed", self._on_measurement)
+        self.event_bus.unsubscribe("battery.updated", self._on_battery_updated)
         self.event_bus.unsubscribe("command.executed", self._on_command_executed)
         self.event_bus.unsubscribe("node.status_changed", self._on_node_status_changed)
         self.event_bus.unsubscribe("schedule.triggered", self._on_schedule_event)
@@ -189,10 +192,41 @@ class StorageManager:
         )
         await self._queue.put(sched_hist)
 
+    async def _on_battery_updated(self, event: Event) -> None:
+        """Queue rich battery telemetry snapshot for batch storage in battery_history table."""
+        payload = event.payload or {}
+        telemetry = payload.get("telemetry")
+        if not isinstance(telemetry, dict):
+            return
+
+        cells = telemetry.get("cells") if isinstance(telemetry.get("cells"), dict) else None
+        bat_hist = BatteryHistoryModel(
+            timestamp=float(payload.get("timestamp") or event.timestamp),
+            battery_id=str(payload.get("battery_id") or event.sender),
+            provider=str(payload.get("provider") or "unknown"),
+            soc_percent=float(telemetry.get("soc_percent", 0.0)),
+            voltage_v=float(telemetry.get("voltage_v", 0.0)),
+            current_a=float(telemetry.get("current_a", 0.0)),
+            power_w=float(telemetry.get("power_w", 0.0)),
+            remaining_ah=telemetry.get("remaining_capacity_ah"),
+            temperature_c=telemetry.get("max_temperature_c"),
+            cell_min_mv=cells.get("min_mv") if cells else None,
+            cell_max_mv=cells.get("max_mv") if cells else None,
+            cell_delta_mv=cells.get("delta_mv") if cells else None,
+            charge_state=str(telemetry.get("charge_state") or "idle"),
+            has_fault=1 if telemetry.get("has_fault") else 0,
+            protection_mask=int(telemetry.get("protection_mask", 0) or 0),
+        )
+        try:
+            self._queue.put_nowait(bat_hist)
+        except asyncio.QueueFull:
+            pass
+
     async def _on_any_event(self, event: Event) -> None:
         """Queue event for batch storage in events table (skipping structured dedicated topics)."""
         if event.topic in (
             "device.value_changed",
+            "battery.updated",
             "command.executed",
             "node.status_changed",
             "schedule.triggered",
@@ -287,6 +321,7 @@ class StorageManager:
 
         def _purge(session):
             session.execute(delete(MeasurementModel).where(MeasurementModel.timestamp < cutoff))
+            session.execute(delete(BatteryHistoryModel).where(BatteryHistoryModel.timestamp < cutoff))
             session.execute(delete(EventModel).where(EventModel.timestamp < cutoff))
             session.execute(delete(ActuatorHistoryModel).where(ActuatorHistoryModel.timestamp < cutoff))
             session.execute(delete(NodeHistoryModel).where(NodeHistoryModel.timestamp < cutoff))

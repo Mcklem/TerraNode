@@ -350,5 +350,9 @@ Sin embargo, para su paso a producción agrícola o comercial, existen **vulnera
   - [ ] Añadir pruebas de integración con simulación de sockets desconectados abruptamente.
   - [ ] Implementar prueba de concurrencia simulando ráfagas de comandos sobre actuadores.
 
+- [ ] **[BAT-01] Control Activo de MOSFETs BMS y Proveedores Adicionales de Baterías (Solo lectura en v1)**
+  - [ ] Evaluar e implementar control opcional de MOSFETs de carga/descarga en BMS (registros JBD `0xFB` / `0xE1`) estrictamente protegido por bandera explícita `allow_mosfet_control`, confirmación doble en UI, auditoría obligatoria y exclusión total para agentes MCP/IA por seguridad ciberfísica (evitar auto-apagado del controlador).
+  - [ ] Añadir proveedores nativos adicionales al `BatteryProviderRegistry`: Victron VE.Direct / MQTT, JK-BMS BLE, Daly BMS Serial/BLE y Eco-Worthy Cloud REST/WebSocket.
+
 ---
 *Documento mantenido activamente en el repositorio TerraNode.*

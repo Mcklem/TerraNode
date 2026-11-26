@@ -3,18 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   fetchActuatorsHistory,
+  fetchBatteriesHistory,
   fetchEventsHistory,
   fetchMeasurementsHistory,
   fetchNodesHistory,
   fetchSchedulesHistory,
   type ActuatorHistoryRecord,
+  type BatteryHistoryRecord,
   type EventRecord,
   type MeasurementRecord,
   type NodeHistoryRecord,
   type ScheduleHistoryRecord,
 } from '@/lib/terranode-api'
 
-export type HistoryTab = 'measurements' | 'actuators' | 'nodes' | 'schedules' | 'events'
+export type HistoryTab = 'measurements' | 'batteries' | 'actuators' | 'nodes' | 'schedules' | 'events'
 
 export function useHistory() {
   const [activeTab, setActiveTab] = useState<HistoryTab>('measurements')
@@ -23,6 +25,7 @@ export function useHistory() {
   const [limit, setLimit] = useState(25)
 
   const [deviceIdFilter, setDeviceIdFilter] = useState('')
+  const [batteryIdFilter, setBatteryIdFilter] = useState('')
   const [nodeIdFilter, setNodeIdFilter] = useState('')
   const [scheduleIdFilter, setScheduleIdFilter] = useState('')
   const [sourceFilter, setSourceFilter] = useState('')
@@ -34,6 +37,7 @@ export function useHistory() {
   // Totales para los badges de las pestañas
   const [totals, setTotals] = useState({
     measurements: 0,
+    batteries: 0,
     actuators: 0,
     nodes: 0,
     schedules: 0,
@@ -41,6 +45,11 @@ export function useHistory() {
   })
 
   const [measurementsData, setMeasurementsData] = useState<{ total: number; records: MeasurementRecord[] }>({
+    total: 0,
+    records: [],
+  })
+
+  const [batteriesData, setBatteriesData] = useState<{ total: number; records: BatteryHistoryRecord[] }>({
     total: 0,
     records: [],
   })
@@ -68,6 +77,7 @@ export function useHistory() {
   const activeAbortRef = useRef<AbortController | null>(null)
 
   const [debouncedDeviceId, setDebouncedDeviceId] = useState('')
+  const [debouncedBatteryId, setDebouncedBatteryId] = useState('')
   const [debouncedNodeId, setDebouncedNodeId] = useState('')
   const [debouncedScheduleId, setDebouncedScheduleId] = useState('')
   const [debouncedSource, setSourceDebounced] = useState('')
@@ -77,19 +87,21 @@ export function useHistory() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedDeviceId(deviceIdFilter)
+      setDebouncedBatteryId(batteryIdFilter)
       setDebouncedNodeId(nodeIdFilter)
       setDebouncedScheduleId(scheduleIdFilter)
       setSourceDebounced(sourceFilter)
       setDebouncedTopic(topicFilter)
     }, 300)
     return () => clearTimeout(timer)
-  }, [deviceIdFilter, nodeIdFilter, scheduleIdFilter, sourceFilter, topicFilter])
+  }, [deviceIdFilter, batteryIdFilter, nodeIdFilter, scheduleIdFilter, sourceFilter, topicFilter])
 
-  // Carga de totales de las 5 categorías para las pestañas
+  // Carga de totales de las categorías para las pestañas
   const loadTotals = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [m, a, n, s, e] = await Promise.all([
+      const [m, b, a, n, s, e] = await Promise.all([
         fetchMeasurementsHistory(undefined, 1, 0, signal),
+        fetchBatteriesHistory(undefined, 1, 0, signal).catch(() => ({ total: 0, data: [] })),
         fetchActuatorsHistory(undefined, undefined, 1, 0, signal),
         fetchNodesHistory(undefined, 1, 0, signal),
         fetchSchedulesHistory(undefined, undefined, 1, 0, signal),
@@ -97,6 +109,7 @@ export function useHistory() {
       ])
       setTotals({
         measurements: m?.total ?? 0,
+        batteries: b?.total ?? 0,
         actuators: a?.total ?? 0,
         nodes: n?.total ?? 0,
         schedules: s?.total ?? 0,
@@ -126,6 +139,12 @@ export function useHistory() {
         const total = typeof res?.total === 'number' ? res.total : records.length
         setMeasurementsData({ total, records })
         setTotals((prev) => ({ ...prev, measurements: total }))
+      } else if (activeTab === 'batteries') {
+        const res = await fetchBatteriesHistory(debouncedBatteryId || undefined, limit, offset, controller.signal)
+        const records = Array.isArray(res?.data) ? res.data : []
+        const total = typeof res?.total === 'number' ? res.total : records.length
+        setBatteriesData({ total, records })
+        setTotals((prev) => ({ ...prev, batteries: total }))
       } else if (activeTab === 'actuators') {
         const res = await fetchActuatorsHistory(
           debouncedDeviceId || undefined,
@@ -175,6 +194,7 @@ export function useHistory() {
     page,
     limit,
     debouncedDeviceId,
+    debouncedBatteryId,
     debouncedNodeId,
     debouncedScheduleId,
     debouncedSource,
@@ -208,6 +228,8 @@ export function useHistory() {
     setLimit: handleLimitChange,
     deviceIdFilter,
     setDeviceIdFilter: (val: string) => { setDeviceIdFilter(val); setPage(1); },
+    batteryIdFilter,
+    setBatteryIdFilter: (val: string) => { setBatteryIdFilter(val); setPage(1); },
     nodeIdFilter,
     setNodeIdFilter: (val: string) => { setNodeIdFilter(val); setPage(1); },
     scheduleIdFilter,
@@ -220,6 +242,7 @@ export function useHistory() {
     error,
     totals,
     measurementsData,
+    batteriesData,
     actuatorsData,
     nodesData,
     schedulesData,

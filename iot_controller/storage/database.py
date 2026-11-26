@@ -127,6 +127,31 @@ class ActiveOverrideModel(Base):
     expires_at: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
 
+class BatteryHistoryModel(Base):
+    """Historical telemetry time-series for monitored batteries and BMS packs."""
+    __tablename__ = "battery_history"
+    __table_args__ = (
+        Index("idx_bat_hist_id_ts", "battery_id", "timestamp"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    timestamp: Mapped[float] = mapped_column(Float, nullable=False, index=True)
+    battery_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    soc_percent: Mapped[float] = mapped_column(Float, nullable=False)
+    voltage_v: Mapped[float] = mapped_column(Float, nullable=False)
+    current_a: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    power_w: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    remaining_ah: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    temperature_c: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    cell_min_mv: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    cell_max_mv: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    cell_delta_mv: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    charge_state: Mapped[str] = mapped_column(String(16), nullable=False, default="idle")
+    has_fault: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    protection_mask: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class Database:
     """Thread-safe SQLAlchemy 2.0 ORM Database connection and schema manager."""
 

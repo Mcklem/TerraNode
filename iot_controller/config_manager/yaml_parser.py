@@ -70,7 +70,9 @@ def preserve_scalar_type(key: str, new_val: Any, current_val: Any = None) -> Any
     Ensures that hex integers in YAML (such as 'address: 0x77') are never changed to plain decimal
     integers ('119') or quoted strings, preserving exact hardware configuration compatibility.
     """
-    is_address_key = key in ("address", "i2c_address") or str(key).endswith("_address")
+    is_address_key = key in ("address", "i2c_address") or (
+        str(key).endswith("_address") and key != "mac_address"
+    )
 
     # If key represents a hardware/I2C address or existing scalar is a HexInt:
     if is_address_key or isinstance(current_val, (HexInt, HexCapsInt)):
@@ -148,7 +150,7 @@ def is_secret_masked(value: Any) -> bool:
     )
 
 
-SECRET_KEY_NAMES = {"auth_key", "password", "bot_token"}
+SECRET_KEY_NAMES = {"auth_key", "password", "bot_token", "auth_token", "api_key", "secret"}
 
 
 def mask_secrets(data: Any) -> Any:
@@ -215,6 +217,17 @@ def mask_secrets_in_commented_map(target_map: CommentedMap) -> CommentedMap:
                         for hk, hv in list(headers.items()):
                             if any(sec in hk.lower() for sec in ["auth", "token", "key", "secret"]) and hv:
                                 headers[hk] = MASKED_SECRET_SENTINEL
+
+    # 3. Batteries secrets
+    batteries = target_map.get("batteries")
+    if isinstance(batteries, (dict, CommentedMap)):
+        for b_id, b_cfg in batteries.items():
+            if isinstance(b_cfg, (dict, CommentedMap)):
+                cfg_sub = b_cfg.get("config")
+                if isinstance(cfg_sub, (dict, CommentedMap)):
+                    for ck, cv in list(cfg_sub.items()):
+                        if (ck in SECRET_KEY_NAMES or any(sec in str(ck).lower() for sec in ("token", "secret", "password", "api_key"))) and cv:
+                            cfg_sub[ck] = MASKED_SECRET_SENTINEL
 
     return target_map
 
@@ -286,6 +299,24 @@ def unmask_secrets(new_data: Any, reference_data: Any) -> Any:
                         if is_secret_masked(hv) and hk in ref_headers:
                             new_headers[hk] = ref_headers[hk]
 
+    # 3. Batteries secrets
+    ref_batteries = ref_plain.get("batteries", {}) if isinstance(ref_plain, dict) else {}
+    new_batteries = new_plain.get("batteries", {}) if isinstance(new_plain, dict) else {}
+    if isinstance(new_batteries, dict) and isinstance(ref_batteries, dict):
+        for b_id, new_b in new_batteries.items():
+            if not isinstance(new_b, dict):
+                continue
+            ref_b = ref_batteries.get(b_id, {})
+            if not isinstance(ref_b, dict):
+                continue
+            new_cfg = new_b.get("config", {})
+            ref_cfg = ref_b.get("config", {})
+            if isinstance(new_cfg, dict) and isinstance(ref_cfg, dict):
+                for ck, cv in new_cfg.items():
+                    if ck in ref_cfg and (ck in SECRET_KEY_NAMES or any(sec in str(ck).lower() for sec in ("token", "secret", "password", "api_key"))):
+                        if is_secret_masked(cv) or cv is None or cv == "":
+                            new_cfg[ck] = ref_cfg[ck]
+
     return new_plain
 
 
@@ -349,6 +380,23 @@ def restore_masked_secrets_in_commented_map(
                                 if is_secret_masked(hv) and hk in ref_headers:
                                     curr_headers[hk] = ref_headers[hk]
 
+
+
+    # Batteries
+    ref_batteries = ref_plain.get("batteries", {}) if isinstance(ref_plain, dict) else {}
+    target_batteries = target_map.get("batteries")
+    if isinstance(target_batteries, (dict, CommentedMap)) and isinstance(ref_batteries, dict):
+        for b_id, b_cfg in target_batteries.items():
+            if isinstance(b_cfg, (dict, CommentedMap)):
+                ref_b = ref_batteries.get(b_id, {})
+                if isinstance(ref_b, dict):
+                    curr_cfg = b_cfg.get("config")
+                    ref_cfg = ref_b.get("config", {})
+                    if isinstance(curr_cfg, (dict, CommentedMap)) and isinstance(ref_cfg, dict):
+                        for ck, cv in curr_cfg.items():
+                            if ck in ref_cfg and (ck in SECRET_KEY_NAMES or any(sec in str(ck).lower() for sec in ("token", "secret", "password", "api_key"))):
+                                if is_secret_masked(cv) or cv is None or cv == "":
+                                    curr_cfg[ck] = ref_cfg[ck]
 
 
 def apply_visual_model_to_commented_map(
@@ -562,5 +610,41 @@ def apply_visual_model_to_commented_map(
         for k in list(notif_target.keys()):
             if k not in notifications_model:
                 del notif_target[k]
+
+    # 6. Update batteries section (multi-provider battery monitors)
+    batteries_model = clean_model.get("batteries")
+    if isinstance(batteries_model, dict):
+        if batteries_model or "batteries" in target_map:
+            if "batteries" not in target_map or not isinstance(target_map["batteries"], (dict, CommentedMap)):
+                target_map["batteries"] = CommentedMap()
+            bat_target = target_map["batteries"]
+
+            for bat_id, bat_cfg in batteries_model.items():
+                if not isinstance(bat_cfg, dict):
+                    continue
+                if bat_id not in bat_target or not isinstance(bat_target[bat_id], (dict, CommentedMap)):
+                    bat_target[bat_id] = CommentedMap()
+                curr_bat = bat_target[bat_id]
+
+                for bk, bv in bat_cfg.items():
+                    if bk == "config" and isinstance(bv, dict):
+                        if "config" not in curr_bat or not isinstance(curr_bat["config"], (dict, CommentedMap)):
+                            curr_bat["config"] = CommentedMap()
+                        target_bcfg = curr_bat["config"]
+                        for ck, cv in bv.items():
+                            target_bcfg[ck] = preserve_scalar_type(ck, cv, target_bcfg.get(ck))
+                        for ck in list(target_bcfg.keys()):
+                            if ck not in bv:
+                                del target_bcfg[ck]
+                    else:
+                        curr_bat[bk] = preserve_scalar_type(bk, bv, curr_bat.get(bk))
+
+                for bk in list(curr_bat.keys()):
+                    if bk not in bat_cfg:
+                        del curr_bat[bk]
+
+            for bat_id in list(bat_target.keys()):
+                if bat_id not in batteries_model:
+                    del bat_target[bat_id]
 
     return target_map
