@@ -36,6 +36,45 @@
       "required": true,
       "default": 3030,
       "description": "Puerto en el que escuchará el socket de Firmata."
+    },
+    {
+      "id": "USE_STATIC_IP",
+      "label": "Asignación de IP",
+      "type": "select",
+      "required": true,
+      "default": "0",
+      "options": [
+        {"value": "0", "label": "Automática (DHCP)"},
+        {"value": "1", "label": "IP estática específica"}
+      ],
+      "description": "Elige si el router asignará la IP automáticamente (DHCP) o si la placa usará siempre una IP fija."
+    },
+    {
+      "id": "STATIC_IP",
+      "label": "Dirección IP estática",
+      "type": "ip",
+      "required": true,
+      "default": "192.168.1.50",
+      "visible_when": {"param": "USE_STATIC_IP", "equals": "1"},
+      "description": "IP fija que usará la placa (usa una IP libre fuera del rango DHCP del router para evitar conflictos)."
+    },
+    {
+      "id": "GATEWAY_IP",
+      "label": "Puerta de enlace (Gateway)",
+      "type": "ip",
+      "required": true,
+      "default": "192.168.1.1",
+      "visible_when": {"param": "USE_STATIC_IP", "equals": "1"},
+      "description": "IP del router en tu red local (habitualmente 192.168.1.1 o 192.168.0.1)."
+    },
+    {
+      "id": "SUBNET_MASK",
+      "label": "Máscara de subred",
+      "type": "ip",
+      "required": true,
+      "default": "255.255.255.0",
+      "visible_when": {"param": "USE_STATIC_IP", "equals": "1"},
+      "description": "Máscara de la red local (habitualmente 255.255.255.0)."
     }
   ],
   "dependencies": [

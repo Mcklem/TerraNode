@@ -280,6 +280,12 @@ export const ParameterOptionSchema = z.object({
 })
 export type ParameterOption = z.infer<typeof ParameterOptionSchema>
 
+export const ParameterConditionSchema = z.object({
+  param: z.string(),
+  equals: z.union([z.string(), z.number(), z.boolean()]),
+})
+export type ParameterCondition = z.infer<typeof ParameterConditionSchema>
+
 export const FirmwareParameterSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -306,6 +312,7 @@ export const FirmwareParameterSchema = z.object({
   max_length: z.number().optional().nullable(),
   options: z.array(ParameterOptionSchema).optional().nullable(),
   validation_regex: z.string().optional().nullable(),
+  visible_when: ParameterConditionSchema.optional().nullable(),
 })
 export type FirmwareParameter = z.infer<typeof FirmwareParameterSchema>
 

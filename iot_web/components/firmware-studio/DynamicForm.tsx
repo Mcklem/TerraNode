@@ -5,14 +5,27 @@ import {
   ShieldAlert,
   Eye,
   EyeOff,
-  Cpu,
   CheckCircle2,
   AlertCircle,
   FileCode2,
   ArrowLeft,
   Loader2,
+  Network,
 } from 'lucide-react'
 import type { FirmwareManifest, FirmwareParameter } from '@/lib/terranode-api'
+
+function isParameterVisible(
+  param: FirmwareParameter,
+  values: Record<string, any>
+): boolean {
+  if (!param.visible_when) return true
+  const currentVal = values[param.visible_when.param]
+  const expected = param.visible_when.equals
+  if (typeof expected === 'boolean') {
+    return Boolean(currentVal) === expected
+  }
+  return String(currentVal ?? '') === String(expected)
+}
 
 interface DynamicFormProps {
   template: FirmwareManifest
@@ -42,23 +55,36 @@ export function DynamicForm({
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({})
 
   const handleChange = (paramId: string, val: any) => {
-    setFormValues((prev) => ({ ...prev, [paramId]: val }))
-    if (validationErrors[paramId]) {
-      setValidationErrors((prev) => {
-        const copy = { ...prev }
+    const nextValues = { ...formValues, [paramId]: val }
+    setFormValues(nextValues)
+    setValidationErrors((prev) => {
+      let changed = false
+      const copy = { ...prev }
+      if (copy[paramId]) {
         delete copy[paramId]
-        return copy
+        changed = true
+      }
+      template.parameters?.forEach((p) => {
+        if (copy[p.id] && !isParameterVisible(p, nextValues)) {
+          delete copy[p.id]
+          changed = true
+        }
       })
-    }
+      return changed ? copy : prev
+    })
   }
 
   const toggleSecretVisibility = (paramId: string) => {
     setVisibleSecrets((prev) => ({ ...prev, [paramId]: !prev[paramId] }))
   }
 
+  const visibleParameters = (template.parameters || []).filter((param) =>
+    isParameterVisible(param, formValues)
+  )
+
   const validateLocal = (): boolean => {
     const errs: Record<string, string> = {}
-    template.parameters?.forEach((param) => {
+    visibleParameters.forEach((param) => {
       const val = formValues[param.id]
       if (param.required && (val === '' || val === null || val === undefined)) {
         errs[param.id] = `El campo '${param.label}' es obligatorio.`
@@ -74,7 +100,7 @@ export function DynamicForm({
 
       if (param.type === 'ip' && val) {
         const ipRegex = /^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/
-        if (!ipRegex.test(String(val))) {
+        if (!ipRegex.test(String(val).trim())) {
           errs[param.id] = 'Debe ser una dirección IPv4 válida (ej. 192.168.1.50).'
         }
       }
@@ -91,7 +117,11 @@ export function DynamicForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!validateLocal()) return
-    await onGenerate(formValues)
+    const activePayload: Record<string, unknown> = {}
+    visibleParameters.forEach((param) => {
+      activePayload[param.id] = formValues[param.id]
+    })
+    await onGenerate(activePayload)
   }
 
   return (
@@ -139,7 +169,7 @@ export function DynamicForm({
 
       <form onSubmit={handleSubmit} className="space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-6 rounded-xl border border-border bg-card">
-          {template.parameters?.map((param: FirmwareParameter) => {
+          {visibleParameters.map((param: FirmwareParameter) => {
             const isPassword = param.type === 'password' || param.type === 'secret'
             const isVisible = visibleSecrets[param.id]
             const fieldError = validationErrors[param.id]
@@ -222,6 +252,20 @@ export function DynamicForm({
             )
           })}
         </div>
+
+        {String(formValues['USE_STATIC_IP'] ?? '0') === '1' && (
+          <div className="p-4 rounded-xl border border-accent/30 bg-accent/5 text-xs text-muted-foreground flex items-start gap-3">
+            <Network size={16} className="text-accent shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-mono font-semibold text-foreground">
+                Modo IP estática activado
+              </p>
+              <p className="leading-relaxed">
+                Asegúrate de elegir una IP libre fuera del rango DHCP de tu router y que la IP estática y la puerta de enlace pertenezcan a la misma subred. Si conectas la placa en otra red con distinta subred, deberás reflashearla por USB.
+              </p>
+            </div>
+          </div>
+        )}
 
         <div className="flex items-center justify-between pt-4">
           <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">

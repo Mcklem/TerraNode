@@ -7,7 +7,7 @@ from api.app import create_app
 from api.dependencies import system_container
 from firmware.catalog import FirmwareCatalog
 from firmware.compilation.mock_driver import MockCompilerDriver
-from firmware.engine import TemplateEngine, sanitize_cpp_string
+from firmware.engine import TemplateEngine, format_replacement_value, sanitize_cpp_string
 from firmware.manifest import (
     BoardProfile,
     FirmwareManifest,
@@ -132,6 +132,10 @@ class TestFirmwareStudio(unittest.IsolatedAsyncioTestCase):
             "WIFI_PASS": 'Secret\\"WPA\\"Pass',
             "NODE_AUTH_KEY": "secure_token_12345",
             "NODE_HOSTNAME": "greenhouse-node-01",
+            "USE_STATIC_IP": "0",
+            "STATIC_IP": "",
+            "GATEWAY_IP": "",
+            "SUBNET_MASK": "",
             "SERVER_PORT": 3030,
             "WATCHDOG_TIMEOUT_MS": 8000,
             "USE_TLS_SECURITY": "0",
@@ -148,9 +152,13 @@ class TestFirmwareStudio(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn('#define SECRET_WIFI_SSID "TerraNet_Guest"', content)
         self.assertIn('#define SECRET_NODE_AUTH_KEY "secure_token_12345"', content)
+        self.assertIn("#define USE_STATIC_IP 0", content)
+        self.assertIn('#define STATIC_IP_STR ""', content)
         self.assertIn("#define SERVER_PORT 3030", content)
         self.assertNotIn("{{WIFI_SSID}}", content)
         self.assertNotIn("{{NODE_AUTH_KEY}}", content)
+        self.assertNotIn("{{USE_STATIC_IP}}", content)
+        self.assertNotIn("{{STATIC_IP}}", content)
 
         # Verify SecureStandardFirmataWiFi.ino watchdog substitution
         ino_path = os.path.join(output_dir, "SecureStandardFirmataWiFi.ino")
@@ -158,6 +166,104 @@ class TestFirmwareStudio(unittest.IsolatedAsyncioTestCase):
         with open(ino_path, "r", encoding="utf-8") as f:
             ino_content = f.read()
         self.assertIn("#define WATCHDOG_TIMEOUT_MS         8000", ino_content)
+
+    def test_static_ip_validation_and_generation(self):
+        """Test conditional DHCP vs Static IP validation and template generation."""
+        self.assertEqual(format_replacement_value(None), "")
+
+        catalog = FirmwareCatalog()
+        secure_manifest = catalog.get_manifest("secure_firmata_wifi")
+        standard_manifest = catalog.get_manifest("standard_firmata_wifi")
+        self.assertIsNotNone(secure_manifest)
+        self.assertIsNotNone(standard_manifest)
+
+        base_secure = {
+            "WIFI_SSID": "FarmWiFi",
+            "WIFI_PASS": "ValidPass123",
+            "NODE_AUTH_KEY": "valid_token_3030",
+            "NODE_HOSTNAME": "node-01",
+            "SERVER_PORT": 3030,
+            "WATCHDOG_TIMEOUT_MS": 5000,
+            "USE_TLS_SECURITY": "0",
+        }
+
+        # 1. DHCP mode ignores static IP fields even if omitted or invalid strings are supplied
+        dhcp_validated = validate_user_parameters(
+            secure_manifest,
+            {**base_secure, "USE_STATIC_IP": "0", "STATIC_IP": "invalid_ignored"},
+        )
+        self.assertEqual(dhcp_validated["USE_STATIC_IP"], "0")
+        self.assertEqual(dhcp_validated["STATIC_IP"], "")
+        self.assertEqual(dhcp_validated["GATEWAY_IP"], "")
+        self.assertEqual(dhcp_validated["SUBNET_MASK"], "")
+
+        # 2. Static IP mode validates and accepts consistent LAN parameters
+        static_validated = validate_user_parameters(
+            secure_manifest,
+            {
+                **base_secure,
+                "USE_STATIC_IP": "1",
+                "STATIC_IP": "192.168.1.55",
+                "GATEWAY_IP": "192.168.1.1",
+                "SUBNET_MASK": "255.255.255.0",
+            },
+        )
+        self.assertEqual(static_validated["USE_STATIC_IP"], "1")
+        self.assertEqual(static_validated["STATIC_IP"], "192.168.1.55")
+        self.assertEqual(static_validated["GATEWAY_IP"], "192.168.1.1")
+        self.assertEqual(static_validated["SUBNET_MASK"], "255.255.255.0")
+
+        # 3. Static IP mode rejects mismatched subnet / invalid netmask / gateway collision / broadcast
+        invalid_cases = [
+            # Gateway in different subnet
+            {"STATIC_IP": "192.168.1.55", "GATEWAY_IP": "192.168.0.1", "SUBNET_MASK": "255.255.255.0"},
+            # Non-contiguous netmask
+            {"STATIC_IP": "192.168.1.55", "GATEWAY_IP": "192.168.1.1", "SUBNET_MASK": "255.0.255.0"},
+            # Static IP == Gateway
+            {"STATIC_IP": "192.168.1.1", "GATEWAY_IP": "192.168.1.1", "SUBNET_MASK": "255.255.255.0"},
+            # Broadcast IP
+            {"STATIC_IP": "192.168.1.255", "GATEWAY_IP": "192.168.1.1", "SUBNET_MASK": "255.255.255.0"},
+            # Network address IP
+            {"STATIC_IP": "192.168.1.0", "GATEWAY_IP": "192.168.1.1", "SUBNET_MASK": "255.255.255.0"},
+        ]
+        for bad_net in invalid_cases:
+            with self.assertRaises(ValueError):
+                validate_user_parameters(
+                    secure_manifest,
+                    {**base_secure, "USE_STATIC_IP": "1", **bad_net},
+                )
+
+        # 4. Generate configured files for both templates in Static IP mode
+        engine = TemplateEngine()
+        secure_out = os.path.join(self.temp_dir, "secure_static")
+        engine.generate(catalog.get_template_dir("secure_firmata_wifi"), static_validated, secure_out)
+        with open(os.path.join(secure_out, "wifiConfig.h"), "r", encoding="utf-8") as f:
+            sec_cfg = f.read()
+        self.assertIn("#define USE_STATIC_IP 1", sec_cfg)
+        self.assertIn('#define STATIC_IP_STR "192.168.1.55"', sec_cfg)
+        self.assertIn('#define GATEWAY_IP_STR "192.168.1.1"', sec_cfg)
+        self.assertIn('#define SUBNET_MASK_STR "255.255.255.0"', sec_cfg)
+
+        std_validated = validate_user_parameters(
+            standard_manifest,
+            {
+                "WIFI_SSID": "FarmWiFi",
+                "WIFI_PASS": "ValidPass123",
+                "SERVER_PORT": 3030,
+                "USE_STATIC_IP": "1",
+                "STATIC_IP": "10.0.0.42",
+                "GATEWAY_IP": "10.0.0.1",
+                "SUBNET_MASK": "255.255.255.0",
+            },
+        )
+        std_out = os.path.join(self.temp_dir, "standard_static")
+        engine.generate(catalog.get_template_dir("standard_firmata_wifi"), std_validated, std_out)
+        with open(os.path.join(std_out, "wifiConfig.h"), "r", encoding="utf-8") as f:
+            std_cfg = f.read()
+        self.assertIn("#define USE_STATIC_IP 1", std_cfg)
+        self.assertIn('#define STATIC_IP_STR "10.0.0.42"', std_cfg)
+        self.assertIn('#define GATEWAY_IP_STR "10.0.0.1"', std_cfg)
+        self.assertIn('#define SUBNET_MASK_STR "255.255.255.0"', std_cfg)
 
     async def test_repository_and_database(self):
         """Test persisting and querying build records in SQLite."""
@@ -305,6 +411,37 @@ class TestFirmwareApiEndpoints(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["valid"])
+
+        # Static IP valid payload
+        static_payload = {
+            "parameters": {
+                **payload["parameters"],
+                "USE_STATIC_IP": "1",
+                "STATIC_IP": "192.168.1.77",
+                "GATEWAY_IP": "192.168.1.1",
+                "SUBNET_MASK": "255.255.255.0",
+            }
+        }
+        res_static_ok = self.client.post(
+            "/api/v1/firmware/templates/secure_firmata_wifi/validate", json=static_payload
+        )
+        self.assertEqual(res_static_ok.status_code, 200)
+        self.assertEqual(res_static_ok.json()["parameters"]["STATIC_IP"], "192.168.1.77")
+
+        # Static IP mismatched gateway subnet returns 422
+        bad_static_payload = {
+            "parameters": {
+                **payload["parameters"],
+                "USE_STATIC_IP": "1",
+                "STATIC_IP": "192.168.1.77",
+                "GATEWAY_IP": "192.168.0.1",
+                "SUBNET_MASK": "255.255.255.0",
+            }
+        }
+        res_static_err = self.client.post(
+            "/api/v1/firmware/templates/secure_firmata_wifi/validate", json=bad_static_payload
+        )
+        self.assertEqual(res_static_err.status_code, 422)
 
     def test_api_generate_and_compile(self):
         payload = {

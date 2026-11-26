@@ -16,6 +16,12 @@
 #define SECRET_NODE_HOSTNAME "{{NODE_HOSTNAME}}"
 #define USE_TLS_SECURITY {{USE_TLS_SECURITY}}
 
+// IP Addressing Mode (0 = Automatic DHCP, 1 = Static IP)
+#define USE_STATIC_IP {{USE_STATIC_IP}}
+#define STATIC_IP_STR "{{STATIC_IP}}"
+#define GATEWAY_IP_STR "{{GATEWAY_IP}}"
+#define SUBNET_MASK_STR "{{SUBNET_MASK}}"
+
 #if USE_TLS_SECURITY == 1
   #define IS_TLS_ENABLED 1
 #else

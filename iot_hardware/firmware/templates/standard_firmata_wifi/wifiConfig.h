@@ -155,12 +155,11 @@ char ssid[] = "{{WIFI_SSID}}";
 
 
 // STEP 4 [OPTIONAL for all boards and shields]
-// If you want to use a static IP (v4) address, uncomment the line below. You can also change the IP.
-// If the first line is commented out, the WiFi shield will attempt to get an IP from the DHCP server.
-// If you are using a static IP with the ESP8266 then you must also uncomment the SUBNET and GATEWAY.
-//#define STATIC_IP_ADDRESS  192,168,1,113
-//#define SUBNET_MASK        255,255,255,0 // REQUIRED for ESP8266_WIFI, optional for others
-//#define GATEWAY_IP_ADDRESS 0,0,0,0       // REQUIRED for ESP8266_WIFI, optional for others
+// IP Addressing Mode configured by TerraNode Firmware Studio (0 = Automatic DHCP, 1 = Static IP)
+#define USE_STATIC_IP {{USE_STATIC_IP}}
+#define STATIC_IP_STR "{{STATIC_IP}}"
+#define GATEWAY_IP_STR "{{GATEWAY_IP}}"
+#define SUBNET_MASK_STR "{{SUBNET_MASK}}"
 
 
 // STEP 5 [REQUIRED for all boards and shields]

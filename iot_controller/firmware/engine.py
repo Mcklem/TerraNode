@@ -15,6 +15,8 @@ def sanitize_cpp_string(val: Any) -> str:
 
 def format_replacement_value(val: Any) -> str:
     """Formats a Python value for text template substitution."""
+    if val is None:
+        return ""
     if isinstance(val, bool):
         return "1" if val else "0"
     return str(val)

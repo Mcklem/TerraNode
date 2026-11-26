@@ -937,7 +937,21 @@ void initTransport()
 #endif  //defined(WIFI_101)
 
   // Configure WiFi IP Address
-#ifdef STATIC_IP_ADDRESS
+#ifdef ESP8266_WIFI
+  WiFi.mode(WIFI_STA);
+#endif
+#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
+  {
+    IPAddress static_ip, static_gw, static_subnet;
+    if (static_ip.fromString(STATIC_IP_STR) &&
+        static_gw.fromString(GATEWAY_IP_STR) &&
+        static_subnet.fromString(SUBNET_MASK_STR)) {
+      DEBUG_PRINT( "Using static IP: " );
+      DEBUG_PRINTLN( static_ip );
+      stream.config( static_ip, static_gw, static_subnet );
+    }
+  }
+#elif defined(STATIC_IP_ADDRESS)
   DEBUG_PRINT( "Using static IP: " );
   DEBUG_PRINTLN( local_ip );
 #if defined(ESP8266_WIFI) || (defined(SUBNET_MASK) && defined(GATEWAY_IP_ADDRESS))

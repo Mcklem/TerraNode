@@ -631,9 +631,21 @@ void ignorePins() {
 void initTransport() {
   stream.attach(hostConnectionCallback);
 #if defined(ESP8266)
+  WiFi.mode(WIFI_STA);
   WiFi.hostname(node_hostname);
 #elif defined(ESP32)
+  WiFi.mode(WIFI_STA);
   WiFi.setHostname(node_hostname);
+#endif
+#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
+  {
+    IPAddress local_ip, gateway_ip, subnet_mask;
+    if (local_ip.fromString(STATIC_IP_STR) &&
+        gateway_ip.fromString(GATEWAY_IP_STR) &&
+        subnet_mask.fromString(SUBNET_MASK_STR)) {
+      stream.config(local_ip, gateway_ip, subnet_mask);
+    }
+  }
 #endif
   stream.begin(ssid, wpa_passphrase);
   while (WiFi.status() != WL_CONNECTED && ++connectionAttempts <= MAX_CONN_ATTEMPTS) {
