@@ -137,7 +137,7 @@ notifications:
   email:
     enabled: false
     smtp_host: "${EMAIL_SMTP_HOST:-}"
-    smtp_port: ${EMAIL_SMTP_PORT:-587}
+    smtp_port: ${EMAIL_SMTP_PORT}
     use_tls: true
     username: "${EMAIL_USERNAME:-}"
     password: "${EMAIL_PASSWORD:-}"
@@ -172,4 +172,32 @@ rules:
         channel: telegram
         title: Alerta de Regla
         message: 'Riesgo de rotura de  {device}: valor actual {value} (umbral {operator} {threshold})'
+  low_battery_alert:
+    enabled: true
+    retrigger: false
+    cooldown: 300
+    recovery_message: Se ha superado el umbral de bateria
+    condition:
+      device: ecoworthy_solar_battery_01
+      property: soc
+      operator: <
+      value: 25
+      hysteresis: 5
+    actions:
+      - type: notification
+        channel: telegram
+        title: Alerta de Regla
+        message: La bateria '{device}' se encuentra al {value}%
 schedules: {}
+batteries:
+  ecoworthy_solar_battery_01:
+    name: Eco Worthy 12V 312AH
+    provider: mock
+    enabled: true
+    poll_interval: 30
+    config:
+      cell_count: 4
+      nominal_capacity_ah: 312
+      initial_soc: 20
+      mode: charging
+      simulate_fault: true
