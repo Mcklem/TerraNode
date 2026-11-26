@@ -1,17 +1,5 @@
-# ------------------------------------------------------------------------------
-# 6. NOTIFICATIONS SECTION (MULTI-CHANNEL ALERTS):
-#    Configure Email, Telegram Bot, and custom Webhooks.
-#    - email: SMTP host, port, TLS, credentials, and recipient list.
-#    - telegram: Bot token and target chat_id.
-#    - webhooks: Named webhook endpoints with custom URL, method, headers, and payload template.
 # ==============================================================================
 # TERRANODE IOT CONTROLLER - SYSTEM CONFIGURATION REFERENCE & TEMPLATE
-# ------------------------------------------------------------------------------
-# 6. NOTIFICATIONS SECTION (MULTI-CHANNEL ALERTS):
-#    Configure Email, Telegram Bot, and custom Webhooks.
-#    - email: SMTP host, port, TLS, credentials, and recipient list.
-#    - telegram: Bot token and target chat_id.
-#    - webhooks: Named webhook endpoints with custom URL, method, headers, and payload template.
 # ==============================================================================
 # This template serves as the canonical base configuration for setting up a 
 # TerraNode installation from scratch.
@@ -107,6 +95,19 @@
 #    - email: SMTP host, port, TLS, credentials, and recipient list.
 #    - telegram: Bot token and target chat_id.
 #    - webhooks: Named webhook endpoints with custom URL, method, headers, and payload template.
+#
+# ------------------------------------------------------------------------------
+# 7. BATTERIES SECTION (MULTI-PROVIDER READ-ONLY BMS MONITORING):
+#    Each key represents a monitored battery bank (unique ID, no collision with devices).
+#    - name: Display name shown in Dashboard and /batteries studio.
+#    - provider: "ecoworthy_ble" (Eco-Worthy / JBD BLE), "http_json" (REST/ESPHome/Victron), or "mock".
+#    - enabled: True/False
+#    - poll_interval: Polling cadence in seconds (>= 2, recommended 30s for BLE).
+#    - config: Provider-specific parameters (e.g. mac_address + connection_mode for BLE,
+#              url + auth_token + JSON dot-paths for http_json, cell_count/mode for mock).
+#    Note: Battery monitoring is strictly READ-ONLY. Use rules with `condition.device: <battery_id>`
+#    and properties (`soc`, `voltage`, `current`, `power`, `temperature`, `cell_delta_mv`, `has_fault`)
+#    to trigger relay/servo actuators or send alerts.
 # ==============================================================================
 
 system:
@@ -249,3 +250,45 @@ notifications:
         Authorization: "Bearer your_token_here"
         Content-Type: "application/json"
       payload_template: '{"event": "{rule_id}", "device": "{device}", "value": {value}, "timestamp": "{timestamp}"}'
+
+# ------------------------------------------------------------------------------
+# OPTIONAL BATTERIES SECTION (UNCOMMENT TO ENABLE):
+# ------------------------------------------------------------------------------
+# batteries:
+#   solar_bank_01:
+#     name: "Banco Solar Eco-Worthy 12V 100Ah"
+#     provider: ecoworthy_ble
+#     enabled: true
+#     poll_interval: 30
+#     config:
+#       mac_address: "C0:D1:1F:F0:7A:49"
+#       connection_mode: "on_demand"     # "persistent" or "on_demand" (coexists with mobile app)
+#       include_cells: true
+#       connect_timeout_s: 15
+#       command_timeout_s: 3
+#
+#   victron_gateway:
+#     name: "Inversor Solar HTTP/JSON"
+#     provider: http_json
+#     enabled: false
+#     poll_interval: 15
+#     config:
+#       url: "http://192.168.1.90/battery/status"
+#       auth_token: "${BATTERY_VICTRON_GATEWAY_AUTH_TOKEN:-}"
+#       soc_path: "soc"
+#       voltage_path: "voltage"
+#       current_path: "current"
+#       temperature_path: "temperature"
+#       cells_mv_path: "cells_mv"
+#
+#   battery_demo:
+#     name: "Batería Simulada 4S (Demo)"
+#     provider: mock
+#     enabled: false
+#     poll_interval: 10
+#     config:
+#       cell_count: 4
+#       nominal_capacity_ah: 100
+#       initial_soc: 78
+#       mode: "cycle"
+#       simulate_fault: false

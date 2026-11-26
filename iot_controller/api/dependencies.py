@@ -24,6 +24,7 @@ class SystemContainer:
         self.system: Optional[Any] = None
         self.config_manager: Optional[Any] = None
         self.notification_service: Optional[Any] = None
+        self.battery_manager: Optional[Any] = None
 
 
 system_container = SystemContainer()
@@ -119,5 +120,13 @@ def get_notification_service():
             except Exception:
                 pass
     return system_container.notification_service
+
+
+def get_battery_manager():
+    if system_container.battery_manager is None:
+        from batteries.manager import BatteryManager
+        from core.event_bus import EventBus
+        system_container.battery_manager = BatteryManager(EventBus())
+    return system_container.battery_manager
 
 

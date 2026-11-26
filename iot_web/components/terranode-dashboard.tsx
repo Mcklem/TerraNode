@@ -3,6 +3,7 @@
 import { Activity } from 'lucide-react'
 import { useTerraNode } from '@/hooks/use-terranode'
 import { ErrorBoundary } from './ErrorBoundary'
+import { BatteryGrid } from './dashboard/BatteryGrid'
 import { DeviceGrid } from './dashboard/DeviceGrid'
 import { Header } from './dashboard/Header'
 import { HealthGrid } from './dashboard/HealthGrid'
@@ -18,6 +19,7 @@ export default function TerraNodeDashboard() {
     health,
     nodes,
     devices,
+    batteries,
     overrides,
     schedules,
     rules,
@@ -35,6 +37,8 @@ export default function TerraNodeDashboard() {
     toggleRuleAction,
     executeRawPinCommand,
     restoreAllOverrides,
+    refreshBatteryAction,
+    reconnectBatteryAction,
   } = useTerraNode(10000)
 
   const getOverviewMessage = (): string => {
@@ -79,6 +83,7 @@ export default function TerraNodeDashboard() {
       <Header
         health={health}
         nodes={nodes}
+        batteries={batteries}
         devicesCount={devices.length}
         overridesCount={overrides.length}
         hasError={!!error}
@@ -123,6 +128,15 @@ export default function TerraNodeDashboard() {
             onRefresh={refresh}
             onExecuteRawPin={executeRawPinCommand}
             busyId={busyId}
+          />
+        </ErrorBoundary>
+
+        <ErrorBoundary fallbackTitle="Error en Monitorización de Baterías">
+          <BatteryGrid
+            batteries={batteries}
+            busyId={busyId}
+            onRefreshBattery={refreshBatteryAction}
+            onReconnectBattery={reconnectBatteryAction}
           />
         </ErrorBoundary>
 

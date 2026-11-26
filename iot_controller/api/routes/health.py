@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field, ConfigDict
-from api.dependencies import get_health_monitor, get_node_manager, get_device_manager
+from api.dependencies import get_battery_manager, get_health_monitor, get_node_manager, get_device_manager
+from batteries.manager import BatteryManager
 from core.node_manager import NodeManager
 from core.device_manager import DeviceManager
 from devices.base_device import DeviceStatus
@@ -15,6 +16,9 @@ class HealthSummaryResponse(BaseModel):
     total_nodes: int = Field(..., description="Número total de nodos configurados")
     connected_nodes: int = Field(..., description="Número de nodos con conexión activa")
     total_devices: int = Field(..., description="Número total de dispositivos registrados")
+    total_batteries: int = Field(0, description="Número total de baterías monitorizadas")
+    connected_batteries: int = Field(0, description="Número de baterías con comunicación activa")
+    batteries_with_faults: int = Field(0, description="Número de baterías con alarmas BMS activas")
     report: Dict[str, Any] = Field(..., description="Reporte de salud desglosado por componente")
     message: Optional[str] = Field(None, description="Mensaje descriptivo del estado general")
 
@@ -45,11 +49,18 @@ async def get_health_summary(
     health_monitor: Optional[HealthMonitor] = Depends(get_health_monitor),
     node_mgr: NodeManager = Depends(get_node_manager),
     dev_mgr: DeviceManager = Depends(get_device_manager),
+    bat_mgr: BatteryManager = Depends(get_battery_manager),
 ):
     nodes = node_mgr.get_all_nodes()
     devices = dev_mgr.get_all_devices()
     total_nodes = len(nodes)
     connected_nodes = sum(1 for n in nodes if n.is_connected())
+    bat_summary = bat_mgr.health_summary() if bat_mgr else {
+        "total_batteries": 0,
+        "connected_batteries": 0,
+        "batteries_with_faults": 0,
+        "batteries": {},
+    }
 
     devices_in_error = [d.id for d in devices if d.status == DeviceStatus.ERROR]
 
@@ -60,6 +71,9 @@ async def get_health_summary(
         if devices_in_error:
             status = "WARNING"
             message = f"Todos los nodos conectados, pero {len(devices_in_error)} dispositivo(s) presentan errores."
+        elif bat_summary["batteries_with_faults"] > 0:
+            status = "WARNING"
+            message = f"Alerta BMS: {bat_summary['batteries_with_faults']} batería(s) reportan protecciones activas."
         else:
             status = "OK"
             message = "Todos los servicios y nodos respondiendo con normalidad."
@@ -79,12 +93,16 @@ async def get_health_summary(
             "nodes_connected": f"{connected_nodes}/{total_nodes}",
             "devices_count": len(devices),
         }
+    status_report["batteries"] = bat_summary["batteries"]
 
     return {
         "status": status,
         "total_nodes": total_nodes,
         "connected_nodes": connected_nodes,
         "total_devices": len(devices),
+        "total_batteries": bat_summary["total_batteries"],
+        "connected_batteries": bat_summary["connected_batteries"],
+        "batteries_with_faults": bat_summary["batteries_with_faults"],
         "report": status_report,
         "message": message,
     }

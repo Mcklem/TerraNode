@@ -64,6 +64,9 @@ export const HealthSchema = z.object({
   total_nodes: z.number().optional().default(0),
   connected_nodes: z.number().optional().default(0),
   total_devices: z.number().optional().default(0),
+  total_batteries: z.number().optional().default(0),
+  connected_batteries: z.number().optional().default(0),
+  batteries_with_faults: z.number().optional().default(0),
   message: z.string().nullable().optional(),
   report: z.record(z.string(), z.unknown()).optional(),
   nodes: z.record(z.string(), z.unknown()).optional(),
@@ -368,4 +371,181 @@ export const PaginatedFirmwareHistorySchema = z.object({
   builds: z.array(BuildRecordSchema),
 })
 export type PaginatedFirmwareHistory = z.infer<typeof PaginatedFirmwareHistorySchema>
+
+/* Battery Monitoring Schemas (Multi-Provider Read-Only) */
+
+export const BatteryStatusSchema = z.enum([
+  'CONNECTED',
+  'DISCONNECTED',
+  'RECONNECTING',
+  'ERROR',
+  'DISABLED',
+])
+export type BatteryStatus = z.infer<typeof BatteryStatusSchema>
+
+export const ChargeStateSchema = z.enum(['charging', 'discharging', 'idle'])
+export type ChargeState = z.infer<typeof ChargeStateSchema>
+
+export const BatteryProtectionFlagSchema = z.object({
+  bit: z.number(),
+  code: z.string(),
+  description_es: z.string(),
+  description_en: z.string(),
+  severity: z.enum(['info', 'warning', 'critical']).default('warning'),
+  is_fault: z.boolean().default(true),
+})
+export type BatteryProtectionFlag = z.infer<typeof BatteryProtectionFlagSchema>
+
+export const BatteryMosfetStateSchema = z.object({
+  charge_enabled: z.boolean(),
+  discharge_enabled: z.boolean(),
+  heating_enabled: z.boolean().optional().default(false),
+  high_current_scale_10x: z.boolean().optional().default(false),
+  raw_byte: z.number().nullable().optional(),
+})
+export type BatteryMosfetState = z.infer<typeof BatteryMosfetStateSchema>
+
+export const BatteryCellMetricsSchema = z.object({
+  voltages_mv: z.array(z.number()),
+  voltages_v: z.array(z.number()),
+  cell_count: z.number(),
+  min_mv: z.number(),
+  max_mv: z.number(),
+  avg_mv: z.number(),
+  delta_mv: z.number(),
+  min_cell_index: z.number(),
+  max_cell_index: z.number(),
+  balancing_cells: z.array(z.number()).optional().default([]),
+})
+export type BatteryCellMetrics = z.infer<typeof BatteryCellMetricsSchema>
+
+export const BatteryTelemetrySchema = z.object({
+  soc_percent: z.number(),
+  voltage_v: z.number(),
+  current_a: z.number().default(0),
+  power_w: z.number().default(0),
+  charge_state: ChargeStateSchema.default('idle'),
+  remaining_capacity_ah: z.number().nullable().optional(),
+  nominal_capacity_ah: z.number().nullable().optional(),
+  full_charge_capacity_ah: z.number().nullable().optional(),
+  soh_percent: z.number().nullable().optional(),
+  estimated_remaining_hours: z.number().nullable().optional(),
+  cycle_count: z.number().nullable().optional(),
+  temperatures_c: z.array(z.number()).optional().default([]),
+  min_temperature_c: z.number().nullable().optional(),
+  max_temperature_c: z.number().nullable().optional(),
+  mosfet: BatteryMosfetStateSchema.nullable().optional(),
+  cells: BatteryCellMetricsSchema.nullable().optional(),
+  balance_active: z.boolean().optional().default(false),
+  balancing_cells: z.array(z.number()).optional().default([]),
+  protection_mask: z.number().optional().default(0),
+  active_protections: z.array(BatteryProtectionFlagSchema).optional().default([]),
+  has_fault: z.boolean().optional().default(false),
+  fault_count: z.number().optional().default(0),
+  hardware_name: z.string().nullable().optional(),
+  software_version: z.string().nullable().optional(),
+  production_date: z.string().nullable().optional(),
+}).passthrough()
+export type BatteryTelemetry = z.infer<typeof BatteryTelemetrySchema>
+
+export const BatteryHealthSchema = z.object({
+  connected: z.boolean(),
+  last_read_at: z.number().nullable().optional(),
+  last_error: z.string().nullable().optional(),
+  consecutive_errors: z.number().optional().default(0),
+  frames_received: z.number().optional().default(0),
+  checksum_errors: z.number().optional().default(0),
+  details: z.record(z.string(), z.unknown()).optional().default({}),
+}).passthrough()
+export type BatteryHealth = z.infer<typeof BatteryHealthSchema>
+
+export const BatteryProviderCapabilitiesSchema = z.object({
+  supports_cells: z.boolean().optional().default(false),
+  supports_temperatures: z.boolean().optional().default(false),
+  supports_protections: z.boolean().optional().default(false),
+  supports_mosfet_status: z.boolean().optional().default(false),
+  supports_scan: z.boolean().optional().default(false),
+  read_only: z.boolean().optional().default(true),
+}).passthrough()
+export type BatteryProviderCapabilities = z.infer<typeof BatteryProviderCapabilitiesSchema>
+
+export const BatterySnapshotSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  provider: z.string(),
+  status: BatteryStatusSchema,
+  enabled: z.boolean().optional().default(true),
+  poll_interval: z.number().optional().default(30),
+  timestamp: z.number().nullable().optional(),
+  timestamp_utc: z.string().nullable().optional(),
+  telemetry: BatteryTelemetrySchema.nullable().optional(),
+  health: BatteryHealthSchema,
+  capabilities: BatteryProviderCapabilitiesSchema.optional(),
+}).passthrough()
+export type BatterySnapshot = z.infer<typeof BatterySnapshotSchema>
+
+export const BatteryProviderFieldSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  type: z.enum(['string', 'password', 'secret', 'number', 'boolean', 'select', 'url', 'mac']),
+  required: z.boolean().optional().default(false),
+  default: z.unknown().optional().nullable(),
+  sensitive: z.boolean().optional().default(false),
+  placeholder: z.string().optional().nullable(),
+  description: z.string().optional().nullable(),
+  min: z.number().optional().nullable(),
+  max: z.number().optional().nullable(),
+  step: z.number().optional().nullable(),
+  options: z.array(ParameterOptionSchema).optional().nullable(),
+  visible_when: ParameterConditionSchema.optional().nullable(),
+})
+export type BatteryProviderField = z.infer<typeof BatteryProviderFieldSchema>
+
+export const BatteryProviderMetaSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  transport: z.string(),
+  capabilities: BatteryProviderCapabilitiesSchema,
+  config_fields: z.array(BatteryProviderFieldSchema).optional().default([]),
+}).passthrough()
+export type BatteryProviderMeta = z.infer<typeof BatteryProviderMetaSchema>
+
+export const DiscoveredBatteryDeviceSchema = z.object({
+  address: z.string(),
+  name: z.string().nullable().optional(),
+  rssi: z.number().nullable().optional(),
+  service_uuids: z.array(z.string()).optional().default([]),
+  is_known_vendor: z.boolean().optional().default(false),
+  vendor_hint: z.string().nullable().optional(),
+})
+export type DiscoveredBatteryDevice = z.infer<typeof DiscoveredBatteryDeviceSchema>
+
+export const BatteryHistoryRecordSchema = z.object({
+  id: z.number(),
+  timestamp: z.number(),
+  battery_id: z.string(),
+  provider: z.string(),
+  soc_percent: z.number(),
+  voltage_v: z.number(),
+  current_a: z.number(),
+  power_w: z.number(),
+  remaining_ah: z.number().nullable().optional(),
+  temperature_c: z.number().nullable().optional(),
+  cell_min_mv: z.number().nullable().optional(),
+  cell_max_mv: z.number().nullable().optional(),
+  cell_delta_mv: z.number().nullable().optional(),
+  charge_state: z.string(),
+  has_fault: z.number(),
+  protection_mask: z.number(),
+})
+export type BatteryHistoryRecord = z.infer<typeof BatteryHistoryRecordSchema>
+
+export const PaginatedBatteriesHistorySchema = z.object({
+  total: z.number(),
+  limit: z.number(),
+  offset: z.number(),
+  data: z.array(BatteryHistoryRecordSchema),
+})
+export type PaginatedBatteriesHistory = z.infer<typeof PaginatedBatteriesHistorySchema>
 

@@ -1,6 +1,8 @@
 import asyncio
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 from automation.rule_engine import RuleEngine
+from batteries.manager import BatteryManager
+from batteries.registry import BATTERY_PROVIDER_REGISTRY
 from core.config import ConfigLoader
 from core.device_manager import DeviceManager
 from core.event_bus import EventBus
@@ -35,6 +37,11 @@ class ControllerSystem:
         self.device_manager = DeviceManager(self.node_manager, self.pin_manager, DEVICE_REGISTRY)
         self.event_bus = EventBus()
         self.scheduler = Scheduler(self.device_manager, self.event_bus)
+        self.battery_manager = BatteryManager(
+            self.event_bus,
+            registry=BATTERY_PROVIDER_REGISTRY,
+            use_mock=self.use_mock,
+        )
 
         self.db: Optional[Database] = None
         self.storage_manager: Optional[StorageManager] = None
@@ -81,6 +88,11 @@ class ControllerSystem:
         # 7. Validate pins/buses & 8. Initialize Device Manager & 9. Initialize devices
         devices_cfg = self.config.get("devices", {})
         self.device_manager.initialize_devices(devices_cfg)
+
+        # 9.5. Initialize Battery Manager (multi-provider read-only monitors)
+        batteries_cfg = self.config.get("batteries", {})
+        self.battery_manager.log_readings = sys_cfg.get("log_readings", settings.log_readings)
+        self.battery_manager.initialize_batteries(batteries_cfg)
 
         # 10. Initialize Live Command & Override Service Layer
         from services.live_command import CommandDispatcher, LiveCommandService, OverrideRegistry
@@ -142,7 +154,7 @@ class ControllerSystem:
         system_container.time_scheduler = self.time_scheduler
         system_container.rule_engine = self.rule_engine
         system_container.notification_service = self.notification_service
-        system_container.notification_service = self.notification_service
+        system_container.battery_manager = self.battery_manager
         system_container.db = self.db
         system_container.system = self
         system_container.config_manager = self.config_manager
@@ -192,6 +204,7 @@ class ControllerSystem:
         self.rule_engine.start()
         self.time_scheduler.start()
         await self.health_monitor.start()
+        await self.battery_manager.start_all()
 
         # 14. System READY
         self._running = True
@@ -248,11 +261,22 @@ class ControllerSystem:
             except Exception as e:
                 self.logger.warning(f"Error disconnecting nodes during reload: {e}")
 
+        if self.battery_manager:
+            try:
+                await self.battery_manager.stop_all()
+            except Exception as e:
+                self.logger.warning(f"Error stopping BatteryManager during reload: {e}")
+
         # 2. Reset managers
         self.pin_manager.reset()
         self.node_manager = NodeManager()
         self.device_manager = DeviceManager(self.node_manager, self.pin_manager, DEVICE_REGISTRY)
         self.scheduler = Scheduler(self.device_manager, self.event_bus)
+        self.battery_manager = BatteryManager(
+            self.event_bus,
+            registry=BATTERY_PROVIDER_REGISTRY,
+            use_mock=self.use_mock,
+        )
 
         # 3. Reload and validate new configuration
         loader = ConfigLoader(self.config_path)
@@ -267,9 +291,13 @@ class ControllerSystem:
                 node_cfg["driver"] = "mock"
             self.node_manager.create_node(node_id, node_cfg)
 
-        # 5. Re-create devices
+        # 5. Re-create devices & batteries
         devices_cfg = self.config.get("devices", {})
         self.device_manager.initialize_devices(devices_cfg)
+
+        batteries_cfg = self.config.get("batteries", {})
+        self.battery_manager.log_readings = sys_cfg.get("log_readings", settings.log_readings)
+        self.battery_manager.initialize_batteries(batteries_cfg)
 
         # 6. Re-create live command & override layers
         from services.live_command import CommandDispatcher, LiveCommandService, OverrideRegistry
@@ -331,6 +359,7 @@ class ControllerSystem:
         system_container.time_scheduler = self.time_scheduler
         system_container.rule_engine = self.rule_engine
         system_container.notification_service = self.notification_service
+        system_container.battery_manager = self.battery_manager
 
         # 10. Reconnect nodes & start subsystems
         try:
@@ -359,6 +388,7 @@ class ControllerSystem:
         self.rule_engine.start()
         self.time_scheduler.start()
         await self.health_monitor.start()
+        await self.battery_manager.start_all()
 
         # 11. Update checksums & metadata
         now_iso = datetime.now().isoformat()
@@ -377,6 +407,7 @@ class ControllerSystem:
             "counts": {
                 "nodes": len(self.node_manager.get_all_nodes()),
                 "devices": len(self.device_manager.get_all_devices()),
+                "batteries": len(self.battery_manager.get_all_snapshots()),
                 "rules": len(rules_cfg),
                 "schedules": len(schedules_cfg),
             },
@@ -423,6 +454,12 @@ class ControllerSystem:
                 await self.device_manager.stop_all()
             except Exception as e:
                 self.logger.warning(f"Error stopping devices: {e}")
+
+        if self.battery_manager:
+            try:
+                await self.battery_manager.stop_all()
+            except Exception as e:
+                self.logger.warning(f"Error stopping BatteryManager: {e}")
 
         if self.node_manager:
             try:

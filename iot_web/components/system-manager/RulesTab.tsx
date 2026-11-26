@@ -1,8 +1,9 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   ArrowRight,
+  BatteryCharging,
   Bell,
   Check,
   Globe,
@@ -15,19 +16,41 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import type { DeviceConfig, RuleAction, RuleConfig, SchemaMetadata, WebhookConfig } from '@/lib/config-api'
+import type { BatteryConfig, DeviceConfig, RuleAction, RuleConfig, SchemaMetadata, WebhookConfig } from '@/lib/config-api'
 
 interface RulesTabProps {
   rules: Record<string, RuleConfig>
   devices: Record<string, DeviceConfig>
+  batteries?: Record<string, BatteryConfig>
+  initialSource?: string
   schema: SchemaMetadata | null
   webhooks?: Record<string, WebhookConfig>
   onChange: (updatedRules: Record<string, RuleConfig>) => void
 }
 
+const DEFAULT_BATTERY_PROPERTIES: Record<string, string> = {
+  soc: 'Nivel de carga SOC (%)',
+  voltage: 'Voltaje total del pack (V)',
+  current: 'Corriente (+ carga / - descarga) (A)',
+  power: 'Potencia instantánea (W)',
+  max_temperature: 'Temperatura máxima NTC (°C)',
+  min_temperature: 'Temperatura mínima NTC (°C)',
+  cell_delta_mv: 'Desbalanceo entre celdas Δ (mV)',
+  cell_min_mv: 'Voltaje mínimo de celda (mV)',
+  cell_max_mv: 'Voltaje máximo de celda (mV)',
+  has_fault: 'Fallo / alarma BMS activa (0 o 1)',
+  fault_count: 'Número de alarmas BMS activas',
+  remaining_ah: 'Capacidad restante (Ah)',
+  soh: 'Salud de batería SOH (%)',
+  estimated_hours: 'Autonomía estimada (h)',
+  cycle_count: 'Ciclos acumulados',
+}
+
 export function RulesTab({
   rules,
   devices,
+  batteries = {},
+  initialSource,
   schema,
   webhooks = {},
   onChange,
@@ -45,20 +68,31 @@ export function RulesTab({
   const [formProperty, setFormProperty] = useState('value')
   const [formOperator, setFormOperator] = useState('<')
   const [formValue, setFormValue] = useState<number | string>(30)
+  const [formHysteresis, setFormHysteresis] = useState<number | string>('')
   const [formActions, setFormActions] = useState<RuleAction[]>([])
   const [formError, setFormError] = useState<string | null>(null)
 
-  // Filter available sensors and actuators
+  // Filter available sensors, batteries, and actuators
   const sensorDevices = Object.entries(devices).filter(([_, d]) =>
     ['ldr', 'bmp180', 'soil_moisture'].includes(d.type?.toLowerCase())
   )
+  const batteryEntries = Object.entries(batteries)
   const actuatorDevices = Object.entries(devices).filter(([_, d]) =>
     ['relay', 'servo', 'led'].includes(d.type?.toLowerCase())
   )
+  const batteryPropsMap =
+    schema?.battery_properties && Object.keys(schema.battery_properties).length > 0
+      ? schema.battery_properties
+      : DEFAULT_BATTERY_PROPERTIES
 
   const operators = schema?.comparison_operators || ['<', '>', '<=', '>=', '==', '!=']
 
+  const isBatterySource = (sourceId: string): boolean => Boolean(batteries[sourceId])
+
   const getValidPropertiesForSensor = (sensorId: string): string[] => {
+    if (batteries[sensorId]) {
+      return Object.keys(batteryPropsMap)
+    }
     const dev = devices[sensorId]
     if (!dev) return ['value']
     if (dev.type === 'bmp180') return ['temperature', 'pressure', 'altitude', 'value']
@@ -73,28 +107,52 @@ export function RulesTab({
     return ['turn_on', 'turn_off']
   }
 
-  const openCreateModal = () => {
-    const defaultSensor = sensorDevices.length > 0 ? sensorDevices[0][0] : ''
+  const openCreateModal = (presetSource?: string) => {
+    const defaultSensor =
+      presetSource ||
+      (sensorDevices.length > 0
+        ? sensorDevices[0][0]
+        : batteryEntries.length > 0
+        ? batteryEntries[0][0]
+        : '')
     const defaultActuator = actuatorDevices.length > 0 ? actuatorDevices[0][0] : ''
+    const isBat = isBatterySource(defaultSensor)
 
-    setFormId('')
+    setFormId(isBat ? `${defaultSensor}_bateria_baja` : '')
     setFormEnabled(true)
     setFormRetrigger(false)
-    setFormCooldown('')
-    setFormRecoveryMessage('')
+    setFormCooldown(isBat ? 300 : '')
+    setFormRecoveryMessage(isBat ? 'Batería {device} recuperada al {soc}% ({voltage}V)' : '')
     setFormSensor(defaultSensor)
-    setFormProperty('value')
+    setFormProperty(isBat ? 'soc' : 'value')
     setFormOperator('<')
-    setFormValue(30)
+    setFormValue(isBat ? 20 : 30)
+    setFormHysteresis(isBat ? 5 : '')
     setFormActions(
       defaultActuator
-        ? [{ type: 'actuator', device: defaultActuator, command: 'turn_on', args: {} }]
+        ? [{ type: 'actuator', device: defaultActuator, command: isBat ? 'turn_off' : 'turn_on', args: {} }]
+        : isBat
+        ? [
+            {
+              type: 'notification',
+              channel: 'all',
+              title: '⚠️ Alerta de Batería Baja',
+              message: 'Batería {device} al {soc}% ({voltage}V, {power}W). Umbral: {operator} {threshold}%',
+            },
+          ]
         : []
     )
     setFormError(null)
     setIsCreating(true)
     setEditingRuleId(null)
   }
+
+  useEffect(() => {
+    if (initialSource && (batteries[initialSource] || devices[initialSource])) {
+      openCreateModal(initialSource)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSource])
 
   const openEditModal = (ruleId: string) => {
     const rule = rules[ruleId]
@@ -106,9 +164,10 @@ export function RulesTab({
     setFormCooldown(rule.cooldown ?? '')
     setFormRecoveryMessage(rule.recovery_message ?? '')
     setFormSensor(rule.condition?.device || '')
-    setFormProperty(rule.condition?.property || 'value')
+    setFormProperty(rule.condition?.property || (isBatterySource(rule.condition?.device || '') ? 'soc' : 'value'))
     setFormOperator(rule.condition?.operator || '<')
     setFormValue(rule.condition?.value ?? 0)
+    setFormHysteresis(rule.condition?.hysteresis ?? '')
     setFormActions(
       rule.actions && rule.actions.length > 0
         ? rule.actions.map((a) => {
@@ -241,6 +300,7 @@ export function RulesTab({
 
     const cleanCooldown = formCooldown !== '' ? Number(formCooldown) : undefined
     const cleanRecovery = formRecoveryMessage.trim() || undefined
+    const cleanHysteresis = formHysteresis !== '' && Number(formHysteresis) > 0 ? Number(formHysteresis) : undefined
 
     updatedRules[cleanId] = {
       enabled: formEnabled,
@@ -252,6 +312,7 @@ export function RulesTab({
         property: formProperty,
         operator: formOperator,
         value: Number(formValue),
+        ...(cleanHysteresis !== undefined ? { hysteresis: cleanHysteresis } : {}),
       },
       actions: formActions.map((act) => {
         if (act.type === 'notification' || act.channel) {
@@ -314,7 +375,7 @@ export function RulesTab({
 
         <button
           type="button"
-          onClick={openCreateModal}
+          onClick={() => openCreateModal()}
           className="px-3.5 py-1.5 text-xs font-mono font-medium bg-accent text-accent-foreground rounded-lg hover:bg-accent/90 shadow-sm flex items-center gap-1.5 self-start sm:self-auto transition-colors"
         >
           <Plus size={14} /> Nueva Regla
@@ -581,13 +642,41 @@ export function RulesTab({
 
               {/* Condition Builder */}
               <div className="p-3 rounded-lg border border-border bg-surface-2/40 space-y-3">
-                <span className="text-xs font-mono font-semibold text-accent block">
-                  CONDICIÓN DISPARADORA
-                </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-semibold text-accent block">
+                    CONDICIÓN DISPARADORA
+                  </span>
 
-                <div className="grid grid-cols-2 gap-2">
+                  {isBatterySource(formSensor) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { label: 'SOC < 20%', prop: 'soc', op: '<', val: 20, hyst: 5 },
+                        { label: 'Excedente >= 95%', prop: 'soc', op: '>=', val: 95, hyst: 3 },
+                        { label: 'Temp > 45°C', prop: 'max_temperature', op: '>', val: 45, hyst: 3 },
+                        { label: 'Alarma BMS', prop: 'has_fault', op: '==', val: 1, hyst: '' },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setFormProperty(preset.prop)
+                            setFormOperator(preset.op)
+                            setFormValue(preset.val)
+                            setFormHysteresis(preset.hyst)
+                          }}
+                          className="px-2 py-0.5 rounded text-[10px] font-mono border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 flex items-center gap-1"
+                        >
+                          <BatteryCharging size={10} />
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-mono text-muted-foreground">Sensor *</label>
+                    <label className="text-[11px] font-mono text-muted-foreground">Sensor o Batería / BMS *</label>
                     <select
                       value={formSensor}
                       onChange={(e) => {
@@ -598,11 +687,24 @@ export function RulesTab({
                       }}
                       className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-border bg-surface-1 text-foreground"
                     >
-                      {sensorDevices.map(([id]) => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
-                      ))}
+                      {sensorDevices.length > 0 && (
+                        <optgroup label="Sensores">
+                          {sensorDevices.map(([id, d]) => (
+                            <option key={id} value={id}>
+                              {id} ({d.type})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {batteryEntries.length > 0 && (
+                        <optgroup label="Baterías / BMS">
+                          {batteryEntries.map(([id, b]) => (
+                            <option key={id} value={id}>
+                              🔋 {id} ({b.name || b.provider})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                   </div>
 
@@ -615,14 +717,16 @@ export function RulesTab({
                     >
                       {getValidPropertiesForSensor(formSensor).map((p) => (
                         <option key={p} value={p}>
-                          {p}
+                          {isBatterySource(formSensor) && batteryPropsMap[p]
+                            ? `${p} — ${batteryPropsMap[p]}`
+                            : p}
                         </option>
                       ))}
                     </select>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
                     <label className="text-[11px] font-mono text-muted-foreground">Operador</label>
                     <select
@@ -647,6 +751,20 @@ export function RulesTab({
                       onChange={(e) => setFormValue(e.target.value)}
                       className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-border bg-surface-1 text-foreground"
                       required
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-mono text-muted-foreground">Histéresis (opcional)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      min={0}
+                      value={formHysteresis}
+                      onChange={(e) => setFormHysteresis(e.target.value)}
+                      placeholder="ej. 5"
+                      title="Banda muerta para evitar rebotes en relés al cruzar el umbral"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-border bg-surface-1 text-foreground"
                     />
                   </div>
                 </div>
@@ -806,8 +924,11 @@ export function RulesTab({
                                 <label className="text-[10px] font-mono text-muted-foreground">
                                   Mensaje de Alerta
                                 </label>
-                                <div className="flex gap-1">
-                                  {['{device}', '{value}', '{threshold}'].map((tok) => (
+                                <div className="flex flex-wrap gap-1">
+                                  {(isBatterySource(formSensor)
+                                    ? ['{device}', '{soc}', '{voltage}', '{power}', '{temperature}', '{threshold}']
+                                    : ['{device}', '{value}', '{threshold}']
+                                  ).map((tok) => (
                                     <button
                                       key={tok}
                                       type="button"

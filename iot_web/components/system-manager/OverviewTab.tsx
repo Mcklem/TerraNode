@@ -4,6 +4,7 @@ import React from 'react'
 import {
   Activity,
   AlertTriangle,
+  BatteryCharging,
   Bell,
   Calendar,
   CheckCircle2,
@@ -40,6 +41,7 @@ export function OverviewTab({
   const sys = config?.system || {}
   const nodes = config?.nodes || {}
   const devices = config?.devices || {}
+  const batteries = config?.batteries || {}
   const rules = config?.rules || {}
   const schedules = config?.schedules || {}
 
@@ -84,7 +86,7 @@ export function OverviewTab({
       )}
 
       {/* Metrics Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
         <div
           onClick={() => onNavigateTab('nodes')}
           className="p-4 rounded-xl border border-border bg-surface-1 hover:border-accent/50 cursor-pointer transition-all hover:shadow-md"
@@ -120,6 +122,25 @@ export function OverviewTab({
           </div>
           <p className="text-[11px] text-muted-foreground mt-2">
             {sensorCount} sensores · {actuatorCount} actuadores
+          </p>
+        </div>
+
+        <div
+          onClick={() => onNavigateTab('batteries')}
+          className="p-4 rounded-xl border border-border bg-surface-1 hover:border-accent/50 cursor-pointer transition-all hover:shadow-md"
+        >
+          <div className="flex items-center justify-between text-muted-foreground mb-2">
+            <span className="text-xs font-mono">BATERÍAS</span>
+            <BatteryCharging size={16} className="text-emerald-400" />
+          </div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold font-mono text-foreground">
+              {Object.keys(batteries).length}
+            </span>
+            <span className="text-xs text-muted-foreground">bancos BMS</span>
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-2">
+            {Object.values(batteries).filter((b) => b.enabled !== false).length} habilitadas
           </p>
         </div>
 

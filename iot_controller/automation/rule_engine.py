@@ -172,12 +172,38 @@ class RuleEngine:
                 "threshold": target_val,
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
+            for extra_key in (
+                "soc",
+                "voltage",
+                "current",
+                "power",
+                "temperature",
+                "max_temperature",
+                "min_temperature",
+                "remaining_ah",
+                "nominal_ah",
+                "soh",
+                "estimated_hours",
+                "cell_min_mv",
+                "cell_max_mv",
+                "cell_delta_mv",
+                "charge_state",
+                "has_fault",
+                "fault_count",
+                "unit",
+            ):
+                if extra_key in payload and payload[extra_key] is not None:
+                    ctx[extra_key] = payload[extra_key]
 
             if matched:
                 cooldown = float(rule_cfg.get("cooldown", 0))
                 now_time = asyncio.get_running_loop().time()
-                last_notified = self._last_notified_timestamps.get(rule_id, 0.0)
-                in_cooldown = (now_time - last_notified) < cooldown if cooldown > 0 else False
+                last_notified = self._last_notified_timestamps.get(rule_id)
+                in_cooldown = (
+                    (now_time - last_notified) < cooldown
+                    if (cooldown > 0 and last_notified is not None)
+                    else False
+                )
 
                 if not was_triggered or retrigger:
                     if self.log_rule_evaluations:
@@ -280,6 +306,11 @@ class RuleEngine:
                 )
                 try:
                     results = await self.notification_service.send(payload, template_context=c)
+                    for r in results:
+                        if not r.success:
+                            self._logger.warning(
+                                f"Rule '{rule_id}' notification failed on channel '{r.channel}': {r.error}"
+                            )
                     await self.event_bus.publish(
                         topic="rule.notification_sent",
                         sender=rule_id,

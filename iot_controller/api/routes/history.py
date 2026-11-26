@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from api.dependencies import get_database
 from storage.database import (
     ActuatorHistoryModel,
+    BatteryHistoryModel,
     Database,
     EventModel,
     MeasurementModel,
@@ -107,6 +108,34 @@ class PaginatedSchedulesHistoryResponse(BaseModel):
     limit: int = Field(..., description="Límite de registros devueltos")
     offset: int = Field(..., description="Desplazamiento inicial de la consulta")
     data: List[ScheduleHistoryRecord] = Field(..., description="Lista de eventos del scheduler")
+
+
+class BatteryHistoryRecord(BaseModel):
+    id: int
+    timestamp: float
+    battery_id: str
+    provider: str
+    soc_percent: float
+    voltage_v: float
+    current_a: float
+    power_w: float
+    remaining_ah: Optional[float] = None
+    temperature_c: Optional[float] = None
+    cell_min_mv: Optional[int] = None
+    cell_max_mv: Optional[int] = None
+    cell_delta_mv: Optional[int] = None
+    charge_state: str
+    has_fault: int
+    protection_mask: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PaginatedBatteriesHistoryResponse(BaseModel):
+    total: int = Field(..., description="Número total de lecturas históricas de baterías")
+    limit: int = Field(..., description="Límite de registros devueltos")
+    offset: int = Field(..., description="Desplazamiento inicial de la consulta")
+    data: List[BatteryHistoryRecord] = Field(..., description="Lista de lecturas de baterías")
 
 
 @router.get(
@@ -284,6 +313,45 @@ async def get_events_history(
     }
 
 
+@router.get(
+    "/batteries",
+    response_model=PaginatedBatteriesHistoryResponse,
+    summary="Consultar historial de telemetría de baterías (Paginado)",
+    description="Retorna el historial persistido de SOC, voltaje, corriente, potencia, temperatura y celdas de las baterías monitorizadas.",
+)
+async def get_batteries_history(
+    battery_id: Optional[str] = Query(None, description="Filtrar por ID específico de batería"),
+    order: str = Query("desc", description="Orden de clasificación ('desc' o 'asc')"),
+    limit: int = Query(50, ge=1, le=500, description="Cantidad máxima de registros"),
+    offset: int = Query(0, ge=0, description="Desplazamiento inicial"),
+    db: Database = Depends(get_database),
+):
+    def _query(session):
+        stmt_count = select(func.count(BatteryHistoryModel.id))
+        order_clause = (
+            BatteryHistoryModel.timestamp.asc()
+            if order == "asc"
+            else BatteryHistoryModel.timestamp.desc()
+        )
+        stmt_data = select(BatteryHistoryModel).order_by(order_clause)
+
+        if battery_id:
+            stmt_count = stmt_count.where(BatteryHistoryModel.battery_id == battery_id)
+            stmt_data = stmt_data.where(BatteryHistoryModel.battery_id == battery_id)
+
+        total = session.scalar(stmt_count) or 0
+        records = session.scalars(stmt_data.limit(limit).offset(offset)).all()
+        return total, records
+
+    total, records = await db.run_in_session(_query, read_only=True)
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "data": [BatteryHistoryRecord.model_validate(r) for r in records],
+    }
+
+
 @router.post(
     "/purge",
     response_model=Dict[str, Any],
@@ -300,6 +368,7 @@ async def purge_history(
 
     def _purge(session):
         session.execute(delete(MeasurementModel).where(MeasurementModel.timestamp < cutoff))
+        session.execute(delete(BatteryHistoryModel).where(BatteryHistoryModel.timestamp < cutoff))
         session.execute(delete(EventModel).where(EventModel.timestamp < cutoff))
         session.execute(delete(ActuatorHistoryModel).where(ActuatorHistoryModel.timestamp < cutoff))
         session.execute(delete(NodeHistoryModel).where(NodeHistoryModel.timestamp < cutoff))

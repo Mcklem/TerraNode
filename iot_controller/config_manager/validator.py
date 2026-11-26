@@ -1,5 +1,7 @@
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
+from batteries.models import BATTERY_PROPERTIES
+from batteries.registry import BATTERY_PROVIDER_REGISTRY
 from config_manager.models import ValidationIssue, ValidationLevel, ValidationResult
 from config_manager.yaml_parser import normalize_devices, parse_yaml, to_plain_dict
 from core.registry import DEVICE_REGISTRY
@@ -132,6 +134,7 @@ class ConfigValidator:
         system_cfg = normalized.get("system")
         nodes_cfg = normalized.get("nodes")
         devices_cfg = normalized.get("devices")
+        batteries_cfg = normalized.get("batteries")
         rules_cfg = normalized.get("rules")
         schedules_cfg = normalized.get("schedules")
         notifications_cfg = normalized.get("notifications")
@@ -561,6 +564,126 @@ class ConfigValidator:
                             pass
 
         # ----------------------------------------------------------------------
+        # 3.5. Batteries Section Validation (Multi-Provider Read-Only Monitors)
+        # ----------------------------------------------------------------------
+        known_battery_ids: Set[str] = set()
+        if batteries_cfg is not None:
+            if not isinstance(batteries_cfg, dict):
+                errors.append(
+                    ValidationIssue(
+                        field="batteries",
+                        message="'batteries' section must be a dictionary.",
+                        level=ValidationLevel.ERROR.value,
+                    )
+                )
+                batteries_cfg = {}
+            else:
+                for bat_id, bat_data in batteries_cfg.items():
+                    field_prefix = f"batteries.{bat_id}"
+                    if not isinstance(bat_data, dict):
+                        errors.append(
+                            ValidationIssue(
+                                field=field_prefix,
+                                message=f"Battery '{bat_id}' configuration must be a dictionary.",
+                                level=ValidationLevel.ERROR.value,
+                            )
+                        )
+                        continue
+
+                    if bat_id in devices_cfg:
+                        errors.append(
+                            ValidationIssue(
+                                field=field_prefix,
+                                message=f"Battery ID '{bat_id}' collides with an existing device ID. IDs must be unique.",
+                                level=ValidationLevel.ERROR.value,
+                            )
+                        )
+                        continue
+
+                    known_battery_ids.add(bat_id)
+                    provider_id = bat_data.get("provider")
+                    if not provider_id:
+                        errors.append(
+                            ValidationIssue(
+                                field=f"{field_prefix}.provider",
+                                message=f"Battery '{bat_id}' missing required field 'provider'.",
+                                level=ValidationLevel.ERROR.value,
+                            )
+                        )
+                    elif not BATTERY_PROVIDER_REGISTRY.has(str(provider_id)):
+                        errors.append(
+                            ValidationIssue(
+                                field=f"{field_prefix}.provider",
+                                message=(
+                                    f"Battery '{bat_id}' specifies unknown provider '{provider_id}'. "
+                                    f"Supported: {BATTERY_PROVIDER_REGISTRY.list_ids()}."
+                                ),
+                                level=ValidationLevel.ERROR.value,
+                            )
+                        )
+                    else:
+                        provider_cls = BATTERY_PROVIDER_REGISTRY.get(str(provider_id))
+                        provider_cfg = bat_data.get("config")
+                        if provider_cfg is not None and not isinstance(provider_cfg, dict):
+                            errors.append(
+                                ValidationIssue(
+                                    field=f"{field_prefix}.config",
+                                    message=f"Battery '{bat_id}' config must be a dictionary.",
+                                    level=ValidationLevel.ERROR.value,
+                                )
+                            )
+                        else:
+                            for p_field, p_msg, p_level in provider_cls.validate_config(provider_cfg or {}):
+                                issue = ValidationIssue(
+                                    field=f"{field_prefix}.config.{p_field}",
+                                    message=f"Battery '{bat_id}': {p_msg}",
+                                    level=p_level,
+                                )
+                                if p_level == ValidationLevel.ERROR.value:
+                                    errors.append(issue)
+                                elif p_level == ValidationLevel.WARNING.value:
+                                    warnings.append(issue)
+                                else:
+                                    infos.append(issue)
+
+                    poll_interval = bat_data.get("poll_interval", 30)
+                    try:
+                        p_val = float(poll_interval)
+                        if p_val < 2:
+                            errors.append(
+                                ValidationIssue(
+                                    field=f"{field_prefix}.poll_interval",
+                                    message=f"Battery '{bat_id}' poll_interval must be >= 2 seconds (got {p_val}).",
+                                    level=ValidationLevel.ERROR.value,
+                                )
+                            )
+                        elif p_val < 5 and str(provider_id) == "ecoworthy_ble":
+                            warnings.append(
+                                ValidationIssue(
+                                    field=f"{field_prefix}.poll_interval",
+                                    message=f"Battery '{bat_id}' BLE poll_interval ({p_val}s) is very frequent; 15-60s is recommended.",
+                                    level=ValidationLevel.WARNING.value,
+                                )
+                            )
+                    except (ValueError, TypeError):
+                        errors.append(
+                            ValidationIssue(
+                                field=f"{field_prefix}.poll_interval",
+                                message=f"Battery '{bat_id}' poll_interval must be numeric.",
+                                level=ValidationLevel.ERROR.value,
+                            )
+                        )
+
+                    if not bat_data.get("enabled", True):
+                        infos.append(
+                            ValidationIssue(
+                                field=f"{field_prefix}.enabled",
+                                message=f"Battery '{bat_id}' is disabled and will not be polled.",
+                                level=ValidationLevel.INFO.value,
+                            )
+                        )
+
+        # ----------------------------------------------------------------------
         # 4. Rules Section Validation
         # ----------------------------------------------------------------------
         if rules_cfg is not None:
@@ -609,11 +732,21 @@ class ConfigValidator:
                                     level=ValidationLevel.ERROR.value,
                                 )
                             )
+                        elif target_dev in known_battery_ids:
+                            valid_bat_props = set(BATTERY_PROPERTIES.keys())
+                            if prop not in valid_bat_props:
+                                warnings.append(
+                                    ValidationIssue(
+                                        field=f"{field_prefix}.condition.property",
+                                        message=f"Battery '{target_dev}' property '{prop}' may not exist. Expected: {sorted(list(valid_bat_props))}.",
+                                        level=ValidationLevel.WARNING.value,
+                                    )
+                                )
                         elif target_dev not in devices_cfg:
                             errors.append(
                                 ValidationIssue(
                                     field=f"{field_prefix}.condition.device",
-                                    message=f"Rule '{rule_id}' condition references non-existent device '{target_dev}'.",
+                                    message=f"Rule '{rule_id}' condition references non-existent device or battery '{target_dev}'.",
                                     level=ValidationLevel.ERROR.value,
                                 )
                             )
@@ -758,6 +891,14 @@ class ConfigValidator:
                                     ValidationIssue(
                                         field=f"{act_prefix}.device",
                                         message=f"Rule '{rule_id}' action missing target 'device'.",
+                                        level=ValidationLevel.ERROR.value,
+                                    )
+                                )
+                            elif act_dev in known_battery_ids:
+                                errors.append(
+                                    ValidationIssue(
+                                        field=f"{act_prefix}.device",
+                                        message=f"Rule '{rule_id}' action targets battery '{act_dev}'. Batteries are read-only monitoring sources, not actuators.",
                                         level=ValidationLevel.ERROR.value,
                                     )
                                 )

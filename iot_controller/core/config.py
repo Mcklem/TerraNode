@@ -118,20 +118,39 @@ class ConfigLoader:
                     f"Device '{dev_id}' references non-existent node '{node_ref}'."
                 )
 
+        # Validate optional batteries section
+        batteries = self.raw_config.get("batteries", {})
+        if batteries is None:
+            batteries = {}
+            self.raw_config["batteries"] = batteries
+        if not isinstance(batteries, dict):
+            raise ConfigurationError("'batteries' section must be a dictionary.")
+
+        for bat_id, bat_cfg in batteries.items():
+            if not isinstance(bat_cfg, dict):
+                raise ConfigurationError(f"Battery '{bat_id}' configuration must be a dictionary.")
+            if bat_id in devices:
+                raise ConfigurationError(
+                    f"Battery ID '{bat_id}' collides with an existing device ID."
+                )
+            if not bat_cfg.get("provider"):
+                raise ConfigurationError(f"Battery '{bat_id}' missing required field 'provider'.")
+
         # Validate rules section if present
         rules = self.raw_config.get("rules", {})
         if not isinstance(rules, dict):
             raise ConfigurationError("'rules' section must be a dictionary.")
 
+        valid_condition_sources = set(devices.keys()) | set(batteries.keys())
         for rule_id, rule_cfg in rules.items():
             if not isinstance(rule_cfg, dict):
                 raise ConfigurationError(f"Rule '{rule_id}' configuration must be a dictionary.")
             cond = rule_cfg.get("condition", {})
             if cond:
                 target_dev = cond.get("device")
-                if target_dev and target_dev not in devices:
+                if target_dev and target_dev not in valid_condition_sources:
                     raise ConfigurationError(
-                        f"Rule '{rule_id}' condition references non-existent device '{target_dev}'."
+                        f"Rule '{rule_id}' condition references non-existent device or battery '{target_dev}'."
                     )
             actions = rule_cfg.get("actions", [])
             for action in actions:
