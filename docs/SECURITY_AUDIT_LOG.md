@@ -20,7 +20,7 @@
 El ecosistema TerraNode opera en la intersección crítica entre software de orquestación, agentes de inteligencia artificial autónomos y actuadores de potencia física (bombas de agua de 220V, electroválvulas, servomotores). Para garantizar la integridad física y lógica del sistema, se han ejecutado dos ciclos integrales de auditoría de seguridad:
 
 1. **Auditoría Inicial (SEC):** Focalizada en configuración de secretos en disco, validación de endpoints HTTP, seguridad de red y blindaje básico de firmware y herramientas MCP. Consolidada y resuelta en commit `de0ba46`.
-2. **Auditoría Avanzada bajo Taxonomía Maestra (TN):** Evaluación exhaustiva aplicando `MASTER_SECURITY_VULNERABILITY_TAXONOMY.md` (v1.0), cubriendo seguridad de memoria en microcontroladores (OOB write/read), invariantes ciberfísicos autónomos de hardware (Hard Stop 15m), protección contra agotamiento de recursos (DoS por SSE), contención de inyección indirecta de prompts en agentes MCP y aislamiento de credenciales en memoria del navegador.
+2. **Auditoría Avanzada bajo Taxonomía Maestra v1.1 (TN):** Evaluación exhaustiva aplicando `Master Security Vulnerability Taxonomy.md` (v1.1), incorporando análisis de cadenas de ataque (*Attack Chains*), directivas de aislamiento de telemetría de sensores, seguridad de memoria en microcontroladores (OOB write/read), invariantes ciberfísicos autónomos de hardware (Hard Stop 15m), protección contra agotamiento de recursos (DoS por SSE), contención de inyección indirecta de prompts en agentes MCP y aislamiento de credenciales en memoria del navegador (*Write-Only*).
 
 ---
 
