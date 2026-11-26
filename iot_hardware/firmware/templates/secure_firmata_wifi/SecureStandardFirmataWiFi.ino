@@ -28,18 +28,30 @@
 #define MINIMUM_SAMPLING_INTERVAL   1
 #define MAX_CONN_ATTEMPTS           20
 
-// Custom Security Sysex Command Definitions
+// Custom Security & Watchdog Sysex Command Definitions
+#define SYSEX_HEARTBEAT_PING        0x7A
+#define SYSEX_HEARTBEAT_PONG        0x7B
 #define SYSEX_AUTH_REQUEST          0x7E
 #define SYSEX_AUTH_RESPONSE         0x7F
 
 #define WATCHDOG_TIMEOUT_MS         {{WATCHDOG_TIMEOUT_MS}}
+// Evict unauthenticated TCP clients that stall without authenticating (prevents port-3030 squatting)
+#define UNAUTH_CLIENT_TIMEOUT_MS    10000UL
+// Periodic non-blocking WiFi re-association cadence if AP/router drops
+#define WIFI_RETRY_INTERVAL_MS      15000UL
+// Autonomous self-healing reboot if isolated (no WiFi or no valid host traffic) for 3 minutes
+#define ISOLATION_REBOOT_TIMEOUT_MS 180000UL
 
 /*==============================================================================
  * GLOBAL VARIABLES
  *============================================================================*/
 
 bool isNodeAuthenticated = false;
+bool isClientConnected = false;
 unsigned long lastTrafficMillis = 0;
+unsigned long clientConnectedMillis = 0;
+unsigned long lastValidSessionMillis = 0;
+unsigned long lastWifiRetryMillis = 0;
 
 int connectionAttempts = 0;
 bool streamConnected = false;
@@ -147,6 +159,10 @@ void enableI2CPins() {
   }
   isI2CEnabled = true;
   Wire.begin();
+#if defined(ESP8266)
+  // Prevent a faulty or disconnected I2C sensor (e.g. BMP180) from stalling the MCU indefinitely
+  Wire.setClockStretchLimit(15000);
+#endif
 }
 
 void disableI2CPins() {
@@ -373,6 +389,20 @@ void reportDigitalCallback(byte port, int value) {
 }
 
 void sysexCallback(byte command, byte argc, byte *argv) {
+  if (command == SYSEX_HEARTBEAT_PING) {
+    unsigned long now = millis();
+    if (isNodeAuthenticated) {
+      lastTrafficMillis = now;
+      lastValidSessionMillis = now;
+    }
+    // Reply with PONG carrying current auth state (1 = authenticated, 0 = unauthenticated)
+    // so the host immediately detects session revocations or silent TCP stalls.
+    byte pong[1] = { isNodeAuthenticated ? (byte)1 : (byte)0 };
+    Firmata.sendSysex(SYSEX_HEARTBEAT_PONG, 1, pong);
+    stream.flush();
+    return;
+  }
+
   if (command == SYSEX_AUTH_REQUEST) {
     // Reconstruct key string from Firmata 7-bit encoded bytes
     char keyBuffer[64];
@@ -387,6 +417,7 @@ void sysexCallback(byte command, byte argc, byte *argv) {
     if (constantTimeEquals(keyBuffer, node_auth_key, 64)) {
       isNodeAuthenticated = true;
       lastTrafficMillis = millis();
+      lastValidSessionMillis = lastTrafficMillis;
       previousMillis = lastTrafficMillis;
       failedAuthAttempts = 0;
       authStatus = 1;
@@ -401,6 +432,7 @@ void sysexCallback(byte command, byte argc, byte *argv) {
 
     byte reply[1] = { authStatus };
     Firmata.sendSysex(SYSEX_AUTH_RESPONSE, 1, reply);
+    stream.flush();
     return;
   }
 
@@ -614,10 +646,37 @@ void systemResetCallback() {
 }
 
 void hostConnectionCallback(byte state) {
-  if (state == HOST_CONNECTION_DISCONNECTED) {
+  if (state == HOST_CONNECTION_CONNECTED) {
+    unsigned long now = millis();
+    isClientConnected = true;
+    isNodeAuthenticated = false;
+    clientConnectedMillis = now;
+    lastTrafficMillis = now;
+  } else if (state == HOST_CONNECTION_DISCONNECTED) {
+    isClientConnected = false;
     isNodeAuthenticated = false;
     systemResetCallback();
   }
+}
+
+void forceCloseClientSession() {
+  isNodeAuthenticated = false;
+  systemResetCallback();
+  // Explicitly close underlying WiFiClient so WiFiServerStream::connect_client()
+  // immediately stops holding half-open/zombie sockets and accepts new connections.
+  stream.stop();
+  isClientConnected = false;
+}
+
+void applyStaticIpIfConfigured() {
+#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
+  IPAddress local_ip, gateway_ip, subnet_mask;
+  if (local_ip.fromString(STATIC_IP_STR) &&
+      gateway_ip.fromString(GATEWAY_IP_STR) &&
+      subnet_mask.fromString(SUBNET_MASK_STR)) {
+    stream.config(local_ip, gateway_ip, subnet_mask);
+  }
+#endif
 }
 
 void ignorePins() {
@@ -631,25 +690,64 @@ void ignorePins() {
 void initTransport() {
   stream.attach(hostConnectionCallback);
 #if defined(ESP8266)
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  // Disable modem sleep so TCP keepalives and Firmata heartbeats do not drop between DTIM beacons
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.setAutoReconnect(true);
   WiFi.hostname(node_hostname);
 #elif defined(ESP32)
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
   WiFi.setHostname(node_hostname);
 #endif
-#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
-  {
-    IPAddress local_ip, gateway_ip, subnet_mask;
-    if (local_ip.fromString(STATIC_IP_STR) &&
-        gateway_ip.fromString(GATEWAY_IP_STR) &&
-        subnet_mask.fromString(SUBNET_MASK_STR)) {
-      stream.config(local_ip, gateway_ip, subnet_mask);
-    }
-  }
-#endif
+  applyStaticIpIfConfigured();
   stream.begin(ssid, wpa_passphrase);
   while (WiFi.status() != WL_CONNECTED && ++connectionAttempts <= MAX_CONN_ATTEMPTS) {
     delay(500);
+#if defined(ESP8266)
+    ESP.wdtFeed();
+#endif
+  }
+}
+
+void maintainNetworkResilience(unsigned long now) {
+  // 1. Detect WiFi link loss and recover without blocking loop()
+  if (WiFi.status() != WL_CONNECTED) {
+    if (isClientConnected || isNodeAuthenticated) {
+      forceCloseClientSession();
+    }
+    if (now - lastWifiRetryMillis >= WIFI_RETRY_INTERVAL_MS) {
+      lastWifiRetryMillis = now;
+#if defined(ESP8266) || defined(ESP32)
+      WiFi.disconnect(false);
+      applyStaticIpIfConfigured();
+      WiFi.begin(ssid, wpa_passphrase);
+#endif
+    }
+  } else if (isClientConnected) {
+    // 2. On ESP8266, evict sockets stuck in CLOSE_WAIT / FIN_WAIT / non-ESTABLISHED states immediately
+#if defined(ESP8266)
+    uint8_t tcpState = stream.status();
+    if (tcpState != 4 /* lwIP ESTABLISHED */) {
+      forceCloseClientSession();
+    }
+#endif
+    // 3. Evict unauthenticated TCP clients that stall without completing SYSEX_AUTH_REQUEST
+    if (isClientConnected && !isNodeAuthenticated && (now - clientConnectedMillis > UNAUTH_CLIENT_TIMEOUT_MS)) {
+      forceCloseClientSession();
+    }
+  }
+
+  // 4. Autonomous remote self-healing: if isolated (no WiFi or no valid authenticated traffic)
+  // for ISOLATION_REBOOT_TIMEOUT_MS (3 min), fail-safe all outputs and reboot MCU cleanly.
+  if (now - lastValidSessionMillis > ISOLATION_REBOOT_TIMEOUT_MS) {
+    forceCloseClientSession();
+    delay(100);
+#if defined(ESP8266) || defined(ESP32)
+    ESP.restart();
+#endif
   }
 }
 
@@ -671,13 +769,22 @@ void initFirmata() {
 
 void setup() {
   DEBUG_BEGIN(9600);
+#if defined(ESP8266)
+  ESP.wdtEnable(8000);
+#endif
   initTransport();
   initFirmata();
-  lastTrafficMillis = millis();
+  unsigned long bootNow = millis();
+  lastTrafficMillis = bootNow;
+  lastValidSessionMillis = bootNow;
+  lastWifiRetryMillis = bootNow;
 }
 
 void loop() {
   byte pin, analogPin;
+#if defined(ESP8266)
+  ESP.wdtFeed();
+#endif
   checkDigitalInputs();
 
   bool hadTraffic = false;
@@ -686,14 +793,18 @@ void loop() {
     Firmata.processInput();
   }
 
-  if (hadTraffic && isNodeAuthenticated) {
-    lastTrafficMillis = millis();
+  unsigned long loopNow = millis();
+  if (hadTraffic) {
+    lastTrafficMillis = loopNow;
+    if (isNodeAuthenticated) {
+      lastValidSessionMillis = loopNow;
+    }
   }
 
-  // Fail-Safe Watchdog: If authenticated but no traffic received for WATCHDOG_TIMEOUT_MS, revoke auth & safe reset
-  if (isNodeAuthenticated && (millis() - lastTrafficMillis > WATCHDOG_TIMEOUT_MS)) {
-    isNodeAuthenticated = false;
-    systemResetCallback();
+  // Fail-Safe Watchdog: If authenticated but no traffic received for WATCHDOG_TIMEOUT_MS,
+  // revoke auth, put all outputs in fail-safe state, AND forcibly close the zombie TCP socket.
+  if (isNodeAuthenticated && (loopNow - lastTrafficMillis > WATCHDOG_TIMEOUT_MS)) {
+    forceCloseClientSession();
   }
 
   // [TN-HW-05] Cyber-Physical Autonomous Hard Stop Invariant
@@ -733,4 +844,6 @@ void loop() {
   }
 
   stream.maintain();
+  maintainNetworkResilience(millis());
+  yield();
 }

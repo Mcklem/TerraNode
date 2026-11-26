@@ -113,10 +113,17 @@
 #define MINIMUM_SAMPLING_INTERVAL   1
 
 #define MAX_CONN_ATTEMPTS           20  // [500 ms] -> 10 s
+#define SYSEX_HEARTBEAT_PING        0x7A
+#define SYSEX_HEARTBEAT_PONG        0x7B
+#define CLIENT_IDLE_TIMEOUT_MS      15000UL
+#define WIFI_RETRY_INTERVAL_MS      15000UL
+#define ISOLATION_REBOOT_TIMEOUT_MS 180000UL
 
 /*==============================================================================
  * GLOBAL VARIABLES
  *============================================================================*/
+unsigned long lastTrafficMillis = 0;
+unsigned long lastWifiRetryMillis = 0;
 
 #ifdef FIRMATA_SERIAL_FEATURE
 SerialFirmata serialFeature;
@@ -257,6 +264,9 @@ void enableI2CPins()
   isI2CEnabled = true;
 
   Wire.begin();
+#if defined(ESP8266)
+  Wire.setClockStretchLimit(15000);
+#endif
 }
 
 /* disable the i2c pins so they can be used for other functions */
@@ -577,6 +587,14 @@ void sysexCallback(byte command, byte argc, byte *argv)
   unsigned int delayTime;
 
   switch (command) {
+    case SYSEX_HEARTBEAT_PING:
+      lastTrafficMillis = millis();
+      {
+        byte pong[1] = { 1 };
+        Firmata.sendSysex(SYSEX_HEARTBEAT_PONG, 1, pong);
+        stream.flush();
+      }
+      break;
     case I2C_REQUEST:
       mode = argv[1] & I2C_READ_WRITE_MODE_MASK;
       if (argv[1] & I2C_10BIT_ADDRESS_MODE_MASK) {
@@ -854,9 +872,12 @@ void hostConnectionCallback(byte state)
   switch (state) {
     case HOST_CONNECTION_CONNECTED:
       DEBUG_PRINTLN( "TCP connection established" );
+      streamConnected = true;
+      lastTrafficMillis = millis();
       break;
     case HOST_CONNECTION_DISCONNECTED:
       DEBUG_PRINTLN( "TCP connection disconnected" );
+      streamConnected = false;
       break;
   }
 }
@@ -938,7 +959,10 @@ void initTransport()
 
   // Configure WiFi IP Address
 #ifdef ESP8266_WIFI
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.setAutoReconnect(true);
 #endif
 #if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
   {
@@ -1013,10 +1037,16 @@ void initFirmata()
 void setup()
 {
   DEBUG_BEGIN(9600);
+#if defined(ESP8266)
+  ESP.wdtEnable(8000);
+#endif
 
   initTransport();
 
   initFirmata();
+  unsigned long bootNow = millis();
+  lastTrafficMillis = bootNow;
+  lastWifiRetryMillis = bootNow;
 }
 
 /*==============================================================================
@@ -1025,6 +1055,9 @@ void setup()
 void loop()
 {
   byte pin, analogPin;
+#if defined(ESP8266)
+  ESP.wdtFeed();
+#endif
 
   /* DIGITALREAD - as fast as possible, check for changes and output them to the
    * Stream buffer using Stream.write()  */
@@ -1032,8 +1065,64 @@ void loop()
 
   /* STREAMREAD - processing incoming messagse as soon as possible, while still
    * checking digital inputs.  */
+  bool hadTraffic = false;
   while (Firmata.available()) {
+    hadTraffic = true;
     Firmata.processInput();
+  }
+  unsigned long loopNow = millis();
+  if (hadTraffic) {
+    lastTrafficMillis = loopNow;
+  }
+
+  // Evict half-open / zombie TCP client sockets so new connections are accepted immediately
+  if (streamConnected && (loopNow - lastTrafficMillis > CLIENT_IDLE_TIMEOUT_MS)) {
+    stream.stop();
+    streamConnected = false;
+  }
+#if defined(ESP8266)
+  if (streamConnected && stream.status() != 4 /* lwIP ESTABLISHED */) {
+    stream.stop();
+    streamConnected = false;
+  }
+#endif
+
+  // Recover WiFi automatically if AP/router dropped
+  if (WiFi.status() != WL_CONNECTED) {
+    if (streamConnected) {
+      stream.stop();
+      streamConnected = false;
+    }
+    if (loopNow - lastWifiRetryMillis >= WIFI_RETRY_INTERVAL_MS) {
+      lastWifiRetryMillis = loopNow;
+#if defined(ESP8266) || defined(ESP32)
+      WiFi.disconnect(false);
+#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
+      {
+        IPAddress static_ip, static_gw, static_subnet;
+        if (static_ip.fromString(STATIC_IP_STR) &&
+            static_gw.fromString(GATEWAY_IP_STR) &&
+            static_subnet.fromString(SUBNET_MASK_STR)) {
+          stream.config(static_ip, static_gw, static_subnet);
+        }
+      }
+#endif
+#if defined(WIFI_WPA_SECURITY)
+      WiFi.begin(ssid, wpa_passphrase);
+#else
+      WiFi.begin(ssid);
+#endif
+#endif
+    }
+  }
+
+  // Autonomous self-healing reboot if isolated > 3 minutes
+  if (loopNow - lastTrafficMillis > ISOLATION_REBOOT_TIMEOUT_MS) {
+    stream.stop();
+    delay(100);
+#if defined(ESP8266) || defined(ESP32)
+    ESP.restart();
+#endif
   }
 
   // TODO - ensure that Stream buffer doesn't go over 60 bytes
@@ -1063,4 +1152,5 @@ void loop()
 #endif
 
   stream.maintain();
+  yield();
 }

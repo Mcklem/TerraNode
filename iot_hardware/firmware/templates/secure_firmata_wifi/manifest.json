@@ -1,8 +1,8 @@
 {
   "id": "secure_firmata_wifi",
   "name": "Secure StandardFirmata WiFi",
-  "description": "Firmware oficial protegido de TerraNode para NodeMCU ESP8266 con autenticación Sysex por token único, watchdog fail-safe y comunicación TCP robusta.",
-  "version": "1.2.0",
+  "description": "Firmware oficial protegido de TerraNode para NodeMCU ESP8266 con autenticación Sysex por token único, watchdog fail-safe con liberación de sockets zombi, heartbeat bidireccional y auto-recuperación remota.",
+  "version": "1.3.0",
   "category": "firmata",
   "author": "TerraNode Engineering",
   "board": {
@@ -98,10 +98,10 @@
       "label": "Timeout de Watchdog (ms)",
       "type": "number",
       "required": true,
-      "default": 5000,
+      "default": 10000,
       "min": 1000,
       "max": 60000,
-      "description": "Tiempo límite de inactividad antes de revocar autenticación y poner pines en estado seguro."
+      "description": "Tiempo límite de inactividad antes de revocar autenticación, poner pines en estado seguro y cerrar el socket TCP zombi."
     },
     {
       "id": "USE_TLS_SECURITY",

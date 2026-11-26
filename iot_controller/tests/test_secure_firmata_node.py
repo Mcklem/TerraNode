@@ -1,9 +1,12 @@
+import asyncio
+import time
 import unittest
 from unittest.mock import MagicMock, patch
-import asyncio
 
-from nodes.secure_firmata_node import SecureFirmataNode
 from core.node_manager import NodeManager
+from nodes.base_node import NodeStatus
+from nodes.firmata_node import FirmataNode, _create_tracked_board
+from nodes.secure_firmata_node import SecureFirmataNode
 
 
 class TestSecureFirmataNode(unittest.TestCase):
@@ -33,6 +36,117 @@ class TestSecureFirmataNode(unittest.TestCase):
         self.assertEqual(node.id, "sec_01")
         self.assertEqual(node.auth_key, "my_key")
         self.assertFalse(node._authenticated)
+
+
+class TestFirmataNodeResilience(unittest.IsolatedAsyncioTestCase):
+    """Tests for socket leak prevention, heartbeat PONG auth-revocation detection, and timeout recovery."""
+
+    async def test_failed_init_closes_socket_and_does_not_leak(self):
+        closed_socks = []
+
+        class FailingFakePymata4:
+            def __init__(self, **kwargs):
+                self.shutdown_flag = False
+                self.sock = MagicMock()
+                self.sock.close.side_effect = lambda: closed_socks.append(self.sock)
+                raise RuntimeError("Firmata Sketch Firmware Version Not Found")
+
+            def _stop_threads(self):
+                pass
+
+            def shutdown(self):
+                self.shutdown_flag = True
+
+        node = FirmataNode(
+            node_id="n_leak",
+            driver="standard_firmata_wifi",
+            host="192.168.1.107",
+            port=3030,
+            max_retries=1,
+            timeout=2,
+        )
+        with patch("nodes.firmata_node.pymata4.Pymata4", FailingFakePymata4):
+            ok = await node.connect()
+
+        self.assertFalse(ok)
+        self.assertIsNone(node._board)
+        self.assertEqual(len(closed_socks), 1)
+        self.assertEqual(node.status, NodeStatus.DISCONNECTED)
+
+    async def test_heartbeat_send_failure_marks_node_disconnected(self):
+        node = FirmataNode(
+            node_id="n_hb_err",
+            driver="standard_firmata_wifi",
+            host="192.168.1.107",
+            port=3030,
+        )
+        fake_board = MagicMock()
+        fake_board.shutdown_flag = False
+        fake_board._send_sysex.side_effect = BrokenPipeError("Socket broken")
+        node._board = fake_board
+        node._mark_connected()
+
+        await node._heartbeat_loop()
+
+        self.assertFalse(node.is_connected())
+        self.assertTrue(fake_board.shutdown_flag)
+
+    async def test_heartbeat_pong_detects_mcu_auth_revocation_and_pong_timeout(self):
+        node = SecureFirmataNode(
+            node_id="sec_pong",
+            driver="secure_standard_firmata_wifi",
+            host="192.168.1.107",
+            port=3030,
+            auth_key="secret_key_123",
+            heartbeat_timeout=5.0,
+        )
+        fake_board = MagicMock()
+        fake_board.shutdown_flag = False
+        fake_board.the_data_receive_thread.is_alive.return_value = True
+        fake_board.the_reporter_thread.is_alive.return_value = True
+        fake_board.sock.fileno.return_value = 10
+        fake_board.sock.getsockopt.return_value = 0
+
+        node._board = fake_board
+        node._authenticated = True
+        node._mark_connected()
+
+        # 1. Valid authenticated PONG keeps probe healthy
+        node._on_heartbeat_pong([1])
+        self.assertTrue(await node.probe_connection())
+
+        # 2. PONG timeout marks node disconnected
+        node._last_pong_monotonic = time.monotonic() - 10.0
+        self.assertFalse(await node.probe_connection())
+        self.assertFalse(node.is_connected())
+
+        # 3. MCU reporting unauthenticated PONG [0] while host thinks it's authenticated -> immediate disconnect
+        node._mark_connected()
+        node._authenticated = True
+        node._last_pong_monotonic = time.monotonic()
+        node._on_heartbeat_pong([0])
+        self.assertTrue(node._mcu_auth_revoked)
+        self.assertFalse(await node.probe_connection())
+        self.assertFalse(node.is_connected())
+
+    async def test_secure_firmware_template_has_zombie_socket_and_remote_recovery_guards(self):
+        with open(
+            "iot_hardware/firmware/templates/secure_firmata_wifi/SecureStandardFirmataWiFi.ino",
+            "r",
+            encoding="utf-8",
+        ) as f:
+            ino = f.read()
+
+        self.assertIn("stream.stop();", ino)
+        self.assertIn("WIFI_NONE_SLEEP", ino)
+        self.assertIn("WiFi.setAutoReconnect(true)", ino)
+        self.assertIn("WiFi.persistent(false)", ino)
+        self.assertIn("SYSEX_HEARTBEAT_PING", ino)
+        self.assertIn("SYSEX_HEARTBEAT_PONG", ino)
+        self.assertIn("UNAUTH_CLIENT_TIMEOUT_MS", ino)
+        self.assertIn("ISOLATION_REBOOT_TIMEOUT_MS", ino)
+        self.assertIn("ESP.restart()", ino)
+        self.assertIn("Wire.setClockStretchLimit(15000)", ino)
 
 
 if __name__ == "__main__":

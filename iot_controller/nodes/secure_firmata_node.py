@@ -14,9 +14,12 @@ SYSEX_AUTH_RESPONSE = 0x7F
 class SecureFirmataNode(FirmataNode):
     """Secure Pymata4 / SecureStandardFirmataWiFi node implementation.
 
-    Enforces TLS socket connection option, Node Unique Key Sysex Authentication, 
-    and Active Heartbeat keepalive.
+    Enforces TLS socket connection option, Node Unique Key Sysex Authentication,
+    and Active Bidirectional Heartbeat keepalive.
     """
+
+    # Defer heartbeat until after TLS wrap & Sysex authentication complete
+    _start_heartbeat_on_base_connect: bool = False
 
     def __init__(
         self,
@@ -37,6 +40,7 @@ class SecureFirmataNode(FirmataNode):
 
     async def connect(self) -> bool:
         """Establish TLS socket connection (if configured) and authenticate with node unique key."""
+        self._authenticated = False
         connected = await super().connect()
         if not connected or not self._board:
             return False
@@ -44,6 +48,7 @@ class SecureFirmataNode(FirmataNode):
         if not self.auth_key:
             err_msg = f"MISSING_AUTH_KEY: SecureNode '{self.id}' has no 'auth_key' configured in system.yaml."
             self._logger.warning(err_msg)
+            await self.disconnect()
             self._mark_disconnected(reason=err_msg)
             return False
 
@@ -79,7 +84,10 @@ class SecureFirmataNode(FirmataNode):
         auth_success = await self._send_sysex_auth(self.auth_key)
         if auth_success:
             self._authenticated = True
+            self._mcu_auth_revoked = False
             self._logger.info(f"SecureNode '{self.id}' authenticated successfully.")
+            # Start bidirectional heartbeat now that TLS + auth handshake completed cleanly
+            self._start_heartbeat()
             return True
         else:
             err_msg = f"SECURITY_AUTH_FAILED: Invalid auth_key or no response from SecureNode '{self.id}'."
@@ -87,6 +95,10 @@ class SecureFirmataNode(FirmataNode):
             await self.disconnect()
             self._mark_disconnected(reason=err_msg)
             return False
+
+    async def disconnect(self) -> None:
+        self._authenticated = False
+        await super().disconnect()
 
     async def _send_sysex_auth(self, key: str) -> bool:
         """Encode auth key string into Firmata 7-bit sysex bytes and send to microcontroller."""
