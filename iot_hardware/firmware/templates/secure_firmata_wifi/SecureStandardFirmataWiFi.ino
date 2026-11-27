@@ -9,6 +9,9 @@
 #include <Servo.h>
 #include <Wire.h>
 #include <Firmata.h>
+#if defined(ESP8266)
+  #include <pgmspace.h>
+#endif
 
 #include "utility/firmataDebug.h"
 #include "wifiConfig.h"
@@ -42,9 +45,57 @@
 // Autonomous self-healing reboot if isolated (no WiFi or no valid host traffic) for 3 minutes
 #define ISOLATION_REBOOT_TIMEOUT_MS 180000UL
 
+// =============================================================================
+// EMBEDDED BINARY CONFIGURATION BLOCK (ZERO-COMPILER BINARY PATCHING)
+// =============================================================================
+#define TN_CFG_MAGIC_STR      "TNCFG_MAGIC_V2!"
+#define TN_CFG_VERSION        2UL
+#define TN_CFG_FLAG_STATIC_IP (1UL << 0)
+#define TN_CFG_FLAG_USE_TLS   (1UL << 1)
+
+struct __attribute__((packed, aligned(4))) TerraNodeConfigBlock {
+  char     magic[16];            // "TNCFG_MAGIC_V2!" + '\0'
+  uint32_t version;              // 2
+  uint32_t struct_size;          // 328
+  uint32_t crc32;                // IEEE CRC32 over bytes [28..327] (0 = unpatched compile-time default)
+  uint32_t flags;                // bit 0 = use_static_ip, bit 1 = use_tls
+  uint16_t server_port;          // e.g. 3030
+  uint16_t reserved;             // 0
+  uint32_t watchdog_timeout_ms;  // e.g. 10000
+  char     wifi_ssid[64];
+  char     wifi_pass[64];
+  char     node_auth_key[64];
+  char     node_hostname[48];
+  char     static_ip[16];
+  char     gateway_ip[16];
+  char     subnet_mask[16];
+};
+static_assert(sizeof(TerraNodeConfigBlock) == 328, "TerraNodeConfigBlock must be 328 bytes");
+
+static const TerraNodeConfigBlock TN_EMBEDDED_CONFIG PROGMEM __attribute__((used, aligned(4))) = {
+  TN_CFG_MAGIC_STR,
+  TN_CFG_VERSION,
+  sizeof(TerraNodeConfigBlock),
+  0UL,
+  ((USE_STATIC_IP == 1) ? TN_CFG_FLAG_STATIC_IP : 0UL) | ((IS_TLS_ENABLED == 1) ? TN_CFG_FLAG_USE_TLS : 0UL),
+  (uint16_t)SERVER_PORT,
+  0,
+  (uint32_t)WATCHDOG_TIMEOUT_MS,
+  SECRET_WIFI_SSID,
+  SECRET_WIFI_PASS,
+  SECRET_NODE_AUTH_KEY,
+  SECRET_NODE_HOSTNAME,
+  STATIC_IP_STR,
+  GATEWAY_IP_STR,
+  SUBNET_MASK_STR
+};
+
 /*==============================================================================
  * GLOBAL VARIABLES
  *============================================================================*/
+
+WiFiServerStream* g_stream = nullptr;
+TerraNodeConfigBlock activeConfig;
 
 bool isNodeAuthenticated = false;
 bool isClientConnected = false;
@@ -414,7 +465,7 @@ void sysexCallback(byte command, byte argc, byte *argv) {
     keyBuffer[keyLen] = '\0';
 
     byte authStatus = 0;
-    if (constantTimeEquals(keyBuffer, node_auth_key, 64)) {
+    if (activeConfig.node_auth_key[0] != '\0' && constantTimeEquals(keyBuffer, activeConfig.node_auth_key, 64)) {
       isNodeAuthenticated = true;
       lastTrafficMillis = millis();
       lastValidSessionMillis = lastTrafficMillis;
@@ -668,15 +719,60 @@ void forceCloseClientSession() {
   isClientConnected = false;
 }
 
-void applyStaticIpIfConfigured() {
-#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
-  IPAddress local_ip, gateway_ip, subnet_mask;
-  if (local_ip.fromString(STATIC_IP_STR) &&
-      gateway_ip.fromString(GATEWAY_IP_STR) &&
-      subnet_mask.fromString(SUBNET_MASK_STR)) {
-    stream.config(local_ip, gateway_ip, subnet_mask);
+uint32_t computeConfigCrc32(const uint8_t* data, size_t len) {
+  uint32_t crc = 0xFFFFFFFFUL;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (byte b = 0; b < 8; b++) {
+      if (crc & 1UL) {
+        crc = (crc >> 1) ^ 0xEDB88320UL;
+      } else {
+        crc >>= 1;
+      }
+    }
   }
-#endif
+  return ~crc;
+}
+
+void loadRuntimeConfig() {
+  const void* volatile flashPtr = (const void*)&TN_EMBEDDED_CONFIG;
+  memcpy_P(&activeConfig, flashPtr, sizeof(TerraNodeConfigBlock));
+  activeConfig.magic[15] = '\0';
+  activeConfig.wifi_ssid[63] = '\0';
+  activeConfig.wifi_pass[63] = '\0';
+  activeConfig.node_auth_key[63] = '\0';
+  activeConfig.node_hostname[47] = '\0';
+  activeConfig.static_ip[15] = '\0';
+  activeConfig.gateway_ip[15] = '\0';
+  activeConfig.subnet_mask[15] = '\0';
+
+  if (activeConfig.crc32 != 0UL) {
+    const uint8_t* payload = ((const uint8_t*)&activeConfig) + 28;
+    uint32_t calc = computeConfigCrc32(payload, sizeof(TerraNodeConfigBlock) - 28);
+    if (calc != activeConfig.crc32) {
+      DEBUG_PRINTLN("ERROR: Embedded config CRC32 mismatch!");
+      activeConfig.wifi_ssid[0] = '\0';
+      activeConfig.node_auth_key[0] = '\0';
+    }
+  }
+
+  if (activeConfig.server_port == 0) {
+    activeConfig.server_port = 3030;
+  }
+  if (activeConfig.watchdog_timeout_ms < 1000UL || activeConfig.watchdog_timeout_ms > 60000UL) {
+    activeConfig.watchdog_timeout_ms = 10000UL;
+  }
+}
+
+void applyStaticIpIfConfigured() {
+  if (activeConfig.flags & TN_CFG_FLAG_STATIC_IP) {
+    IPAddress local_ip, gateway_ip, subnet_mask;
+    if (local_ip.fromString(activeConfig.static_ip) &&
+        gateway_ip.fromString(activeConfig.gateway_ip) &&
+        subnet_mask.fromString(activeConfig.subnet_mask)) {
+      stream.config(local_ip, gateway_ip, subnet_mask);
+    }
+  }
 }
 
 void ignorePins() {
@@ -695,15 +791,23 @@ void initTransport() {
   // Disable modem sleep so TCP keepalives and Firmata heartbeats do not drop between DTIM beacons
   WiFi.setSleepMode(WIFI_NONE_SLEEP);
   WiFi.setAutoReconnect(true);
-  WiFi.hostname(node_hostname);
+  if (activeConfig.node_hostname[0] != '\0') {
+    WiFi.hostname(activeConfig.node_hostname);
+  }
 #elif defined(ESP32)
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
-  WiFi.setHostname(node_hostname);
+  if (activeConfig.node_hostname[0] != '\0') {
+    WiFi.setHostname(activeConfig.node_hostname);
+  }
 #endif
   applyStaticIpIfConfigured();
-  stream.begin(ssid, wpa_passphrase);
+  if (activeConfig.wifi_ssid[0] == '\0') {
+    DEBUG_PRINTLN("WARNING: Empty WiFi SSID in embedded config.");
+    return;
+  }
+  stream.begin(activeConfig.wifi_ssid, activeConfig.wifi_pass);
   while (WiFi.status() != WL_CONNECTED && ++connectionAttempts <= MAX_CONN_ATTEMPTS) {
     delay(500);
 #if defined(ESP8266)
@@ -713,6 +817,10 @@ void initTransport() {
 }
 
 void maintainNetworkResilience(unsigned long now) {
+  if (activeConfig.wifi_ssid[0] == '\0') {
+    return;
+  }
+
   // 1. Detect WiFi link loss and recover without blocking loop()
   if (WiFi.status() != WL_CONNECTED) {
     if (isClientConnected || isNodeAuthenticated) {
@@ -723,7 +831,7 @@ void maintainNetworkResilience(unsigned long now) {
 #if defined(ESP8266) || defined(ESP32)
       WiFi.disconnect(false);
       applyStaticIpIfConfigured();
-      WiFi.begin(ssid, wpa_passphrase);
+      WiFi.begin(activeConfig.wifi_ssid, activeConfig.wifi_pass);
 #endif
     }
   } else if (isClientConnected) {
@@ -772,6 +880,8 @@ void setup() {
 #if defined(ESP8266)
   ESP.wdtEnable(8000);
 #endif
+  loadRuntimeConfig();
+  g_stream = new WiFiServerStream(activeConfig.server_port);
   initTransport();
   initFirmata();
   unsigned long bootNow = millis();
@@ -801,9 +911,9 @@ void loop() {
     }
   }
 
-  // Fail-Safe Watchdog: If authenticated but no traffic received for WATCHDOG_TIMEOUT_MS,
+  // Fail-Safe Watchdog: If authenticated but no traffic received for watchdog_timeout_ms,
   // revoke auth, put all outputs in fail-safe state, AND forcibly close the zombie TCP socket.
-  if (isNodeAuthenticated && (loopNow - lastTrafficMillis > WATCHDOG_TIMEOUT_MS)) {
+  if (isNodeAuthenticated && (loopNow - lastTrafficMillis > activeConfig.watchdog_timeout_ms)) {
     forceCloseClientSession();
   }
 

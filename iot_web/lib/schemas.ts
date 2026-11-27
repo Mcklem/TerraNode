@@ -330,6 +330,38 @@ export const FirmwareBuildOptionsSchema = z.object({
   flash_mode: z.string().optional().nullable(),
 })
 
+export const PrebuiltTemplateStatusSchema = z.object({
+  template_id: z.string(),
+  template_name: z.string().optional(),
+  template_version: z.string().optional(),
+  fqbn: z.string().optional(),
+  available: z.boolean(),
+  filename: z.string(),
+  size_bytes: z.number().nullable().optional(),
+  sha256: z.string().nullable().optional(),
+  config_offset: z.number().nullable().optional(),
+  crc_valid: z.boolean().optional(),
+  valid: z.boolean().optional(),
+  error: z.string().nullable().optional(),
+}).passthrough()
+export type PrebuiltTemplateStatus = z.infer<typeof PrebuiltTemplateStatusSchema>
+
+export const PrebuiltStatusResponseSchema = z.object({
+  engine: z.string(),
+  requires_local_compiler: z.boolean(),
+  prebuilt_dir: z.string().optional(),
+  templates: z.array(PrebuiltTemplateStatusSchema),
+}).passthrough()
+export type PrebuiltStatusResponse = z.infer<typeof PrebuiltStatusResponseSchema>
+
+export const GitHubPrebuiltSyncResponseSchema = z.object({
+  repo: z.string(),
+  tag: z.string(),
+  synced: z.array(PrebuiltTemplateStatusSchema),
+  errors: z.array(z.object({ template_id: z.string(), error: z.string() })),
+}).passthrough()
+export type GitHubPrebuiltSyncResponse = z.infer<typeof GitHubPrebuiltSyncResponseSchema>
+
 export const FirmwareManifestSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -343,6 +375,7 @@ export const FirmwareManifestSchema = z.object({
   dependencies: z.array(FirmwareDependencySchema).optional().default([]),
   build: FirmwareBuildOptionsSchema.optional().default({ optimize: true }),
   readme: z.string().optional().nullable(),
+  prebuilt: PrebuiltTemplateStatusSchema.optional().nullable(),
 })
 export type FirmwareManifest = z.infer<typeof FirmwareManifestSchema>
 

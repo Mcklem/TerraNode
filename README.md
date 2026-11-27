@@ -19,7 +19,8 @@ TerraNode permite conectar sensores y actuadores físicos de forma remota, ejecu
 - **Sondeo de Sensores con Compensación de Drift**: Lecturas periódicas configurables con descarte de desviación temporal acumulativa.
 - **Persistencia Asíncrona por Lotes (SQLite / SQLAlchemy)**: Ingesta de telemetría y eventos en cola asíncrona (`asyncio.Queue`) con transacciones agrupadas para eliminar bloqueos de base de datos.
 - **Modo Simulación (`--mock`)**: Ejecuta el controlador completo sin hardware físico conectado, facilitando pruebas locales y desarrollo offline.
-- **Auto-Reconexión y Salud de Nodos**: Monitor de salud integrado (`HealthMonitor`) que detecta caídas de red e intenta reconexiones no bloqueantes.
+- **Auto-Reconexión y Salud de Nodos**: Monitor de salud integrado (`HealthMonitor`) que detecta caídas de red, sockets colgados y reconexiones automáticas sin bloqueos.
+- **Firmware Studio (Zero-Compiler + Web Serial)**: Configura Wi-Fi, IP estática/DHCP y autenticación para placas NodeMCU ESP8266 y grábalas directamente desde el navegador con `esptool-js`, sin instalar `arduino-cli` ni Arduino IDE en el servidor (los binarios base universales se compilan y commitean automáticamente en GitHub Actions gratuito).
 
 ---
 
@@ -150,4 +151,5 @@ python -m unittest discover -s tests
 
 ## 📖 Documentación Adicional
 
-Para más detalles sobre cómo configurar dispositivos en YAML, extender nuevos drivers de hardware o integrar la API REST en un Dashboard web, consulta la documentación en [iot_controller/README.md](file:///c:/Users/Player%201/Desktop/Python%20Files/TerraNode/iot_controller/README.md).
+- **Controlador, YAML y API REST**: consulta la documentación técnica detallada en [`iot_controller/README.md`](iot_controller/README.md).
+- **Firmware Studio (Zero-Compiler, GitHub Actions automático y Web Serial)**: consulta [`docs/FIRMWARE_STUDIO.md`](docs/FIRMWARE_STUDIO.md) y [`iot_hardware/firmware/prebuilt/README.md`](iot_hardware/firmware/prebuilt/README.md).

@@ -26,6 +26,21 @@ export default function FirmwareStudio() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>()
 
+  const reloadTemplates = async () => {
+    try {
+      setLoadingTemplates(true)
+      const data = await fetchFirmwareTemplates()
+      setTemplates(data || [])
+      if (data && data.length > 0 && !selectedTemplate) {
+        setSelectedTemplate(data[0])
+      }
+    } catch (err: any) {
+      setError(err.message || 'Error al conectar con el catálogo de firmware.')
+    } finally {
+      setLoadingTemplates(false)
+    }
+  }
+
   // Load templates on mount
   useEffect(() => {
     let ignore = false
@@ -117,6 +132,7 @@ export default function FirmwareStudio() {
             templates={templates}
             loading={loadingTemplates}
             onSelectTemplate={handleSelectTemplate}
+            onRefreshTemplates={reloadTemplates}
           />
         )}
 

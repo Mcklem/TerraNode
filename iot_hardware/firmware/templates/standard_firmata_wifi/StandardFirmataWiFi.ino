@@ -77,6 +77,9 @@
 #include <Servo.h>
 #include <Wire.h>
 #include <Firmata.h>
+#if defined(ESP8266)
+  #include <pgmspace.h>
+#endif
 
 /*
  * Uncomment the #define SERIAL_DEBUG line below to receive serial output messages relating to your
@@ -119,9 +122,63 @@
 #define WIFI_RETRY_INTERVAL_MS      15000UL
 #define ISOLATION_REBOOT_TIMEOUT_MS 180000UL
 
+// =============================================================================
+// EMBEDDED BINARY CONFIGURATION BLOCK (ZERO-COMPILER BINARY PATCHING)
+// =============================================================================
+#define TN_CFG_MAGIC_STR      "TNCFG_MAGIC_V2!"
+#define TN_CFG_VERSION        2UL
+#define TN_CFG_FLAG_STATIC_IP (1UL << 0)
+
+struct __attribute__((packed, aligned(4))) TerraNodeConfigBlock {
+  char     magic[16];            // "TNCFG_MAGIC_V2!" + '\0'
+  uint32_t version;              // 2
+  uint32_t struct_size;          // 328
+  uint32_t crc32;                // IEEE CRC32 over bytes [28..327] (0 = unpatched compile-time default)
+  uint32_t flags;                // bit 0 = use_static_ip
+  uint16_t server_port;          // e.g. 3030
+  uint16_t reserved;             // 0
+  uint32_t watchdog_timeout_ms;  // unused in legacy firmware (15000)
+  char     wifi_ssid[64];
+  char     wifi_pass[64];
+  char     node_auth_key[64];
+  char     node_hostname[48];
+  char     static_ip[16];
+  char     gateway_ip[16];
+  char     subnet_mask[16];
+};
+static_assert(sizeof(TerraNodeConfigBlock) == 328, "TerraNodeConfigBlock must be 328 bytes");
+
+#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
+  #define TN_STD_DEFAULT_FLAGS TN_CFG_FLAG_STATIC_IP
+#else
+  #define TN_STD_DEFAULT_FLAGS 0UL
+#endif
+
+static const TerraNodeConfigBlock TN_EMBEDDED_CONFIG PROGMEM __attribute__((used, aligned(4))) = {
+  TN_CFG_MAGIC_STR,
+  TN_CFG_VERSION,
+  sizeof(TerraNodeConfigBlock),
+  0UL,
+  TN_STD_DEFAULT_FLAGS,
+  (uint16_t)SERVER_PORT,
+  0,
+  15000UL,
+  "{{WIFI_SSID}}",
+  "{{WIFI_PASS}}",
+  "",
+  "terranode-standard",
+  STATIC_IP_STR,
+  GATEWAY_IP_STR,
+  SUBNET_MASK_STR
+};
+
 /*==============================================================================
  * GLOBAL VARIABLES
  *============================================================================*/
+#ifndef SERVER_IP
+WiFiServerStream* g_stream = nullptr;
+#endif
+TerraNodeConfigBlock activeConfig;
 unsigned long lastTrafficMillis = 0;
 unsigned long lastWifiRetryMillis = 0;
 
@@ -940,6 +997,61 @@ void ignorePins()
 #endif //ARDUINO_WIFI_SHIELD
 }
 
+uint32_t computeConfigCrc32(const uint8_t* data, size_t len)
+{
+  uint32_t crc = 0xFFFFFFFFUL;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (byte b = 0; b < 8; b++) {
+      if (crc & 1UL) {
+        crc = (crc >> 1) ^ 0xEDB88320UL;
+      } else {
+        crc >>= 1;
+      }
+    }
+  }
+  return ~crc;
+}
+
+void loadRuntimeConfig()
+{
+  const void* volatile flashPtr = (const void*)&TN_EMBEDDED_CONFIG;
+  memcpy_P(&activeConfig, flashPtr, sizeof(TerraNodeConfigBlock));
+  activeConfig.magic[15] = '\0';
+  activeConfig.wifi_ssid[63] = '\0';
+  activeConfig.wifi_pass[63] = '\0';
+  activeConfig.node_auth_key[63] = '\0';
+  activeConfig.node_hostname[47] = '\0';
+  activeConfig.static_ip[15] = '\0';
+  activeConfig.gateway_ip[15] = '\0';
+  activeConfig.subnet_mask[15] = '\0';
+
+  if (activeConfig.crc32 != 0UL) {
+    const uint8_t* payload = ((const uint8_t*)&activeConfig) + 28;
+    uint32_t calc = computeConfigCrc32(payload, sizeof(TerraNodeConfigBlock) - 28);
+    if (calc != activeConfig.crc32) {
+      activeConfig.wifi_ssid[0] = '\0';
+    }
+  }
+  if (activeConfig.server_port == 0) {
+    activeConfig.server_port = 3030;
+  }
+}
+
+void applyStaticIpIfConfigured()
+{
+  if (activeConfig.flags & TN_CFG_FLAG_STATIC_IP) {
+    IPAddress static_ip, static_gw, static_subnet;
+    if (static_ip.fromString(activeConfig.static_ip) &&
+        static_gw.fromString(activeConfig.gateway_ip) &&
+        static_subnet.fromString(activeConfig.subnet_mask)) {
+      DEBUG_PRINT( "Using static IP: " );
+      DEBUG_PRINTLN( static_ip );
+      stream.config( static_ip, static_gw, static_subnet );
+    }
+  }
+}
+
 void initTransport()
 {
   // This statement will clarify how a connection is being made
@@ -964,52 +1076,37 @@ void initTransport()
   WiFi.setSleepMode(WIFI_NONE_SLEEP);
   WiFi.setAutoReconnect(true);
 #endif
-#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
-  {
-    IPAddress static_ip, static_gw, static_subnet;
-    if (static_ip.fromString(STATIC_IP_STR) &&
-        static_gw.fromString(GATEWAY_IP_STR) &&
-        static_subnet.fromString(SUBNET_MASK_STR)) {
-      DEBUG_PRINT( "Using static IP: " );
-      DEBUG_PRINTLN( static_ip );
-      stream.config( static_ip, static_gw, static_subnet );
-    }
-  }
-#elif defined(STATIC_IP_ADDRESS)
-  DEBUG_PRINT( "Using static IP: " );
-  DEBUG_PRINTLN( local_ip );
-#if defined(ESP8266_WIFI) || (defined(SUBNET_MASK) && defined(GATEWAY_IP_ADDRESS))
-  stream.config( local_ip , gateway, subnet );
-#else
-  // you can also provide a static IP in the begin() functions, but this simplifies
-  // ifdef logic in this sketch due to support for all different encryption types.
-  stream.config( local_ip );
-#endif
-#else
-  DEBUG_PRINTLN( "IP will be requested from DHCP ..." );
-#endif
+  applyStaticIpIfConfigured();
 
   stream.attach(hostConnectionCallback);
+
+  if (activeConfig.wifi_ssid[0] == '\0') {
+    DEBUG_PRINTLN( "WARNING: Empty WiFi SSID in embedded config." );
+    return;
+  }
 
   // Configure WiFi security and initiate WiFi connection
 #if defined(WIFI_WEP_SECURITY)
   DEBUG_PRINT( "Attempting to connect to WEP SSID: " );
-  DEBUG_PRINTLN(ssid);
-  stream.begin(ssid, wep_index, wep_key);
+  DEBUG_PRINTLN(activeConfig.wifi_ssid);
+  stream.begin(activeConfig.wifi_ssid, wep_index, wep_key);
 #elif defined(WIFI_WPA_SECURITY)
   DEBUG_PRINT( "Attempting to connect to WPA SSID: " );
-  DEBUG_PRINTLN(ssid);
-  stream.begin(ssid, wpa_passphrase);
+  DEBUG_PRINTLN(activeConfig.wifi_ssid);
+  stream.begin(activeConfig.wifi_ssid, activeConfig.wifi_pass);
 #else                          //OPEN network
   DEBUG_PRINTLN( "Attempting to connect to open SSID: " );
-  DEBUG_PRINTLN(ssid);
-  stream.begin(ssid);
+  DEBUG_PRINTLN(activeConfig.wifi_ssid);
+  stream.begin(activeConfig.wifi_ssid);
 #endif //defined(WIFI_WEP_SECURITY)
   DEBUG_PRINTLN( "WiFi setup done" );
 
   // Wait for connection to access point to be established.
   while (WiFi.status() != WL_CONNECTED && ++connectionAttempts <= MAX_CONN_ATTEMPTS) {
     delay(500);
+#if defined(ESP8266)
+    ESP.wdtFeed();
+#endif
     DEBUG_PRINT(".");
   }
   printWifiStatus();
@@ -1039,6 +1136,10 @@ void setup()
   DEBUG_BEGIN(9600);
 #if defined(ESP8266)
   ESP.wdtEnable(8000);
+#endif
+  loadRuntimeConfig();
+#ifndef SERVER_IP
+  g_stream = new WiFiServerStream(activeConfig.server_port);
 #endif
 
   initTransport();
@@ -1088,7 +1189,7 @@ void loop()
 #endif
 
   // Recover WiFi automatically if AP/router dropped
-  if (WiFi.status() != WL_CONNECTED) {
+  if (activeConfig.wifi_ssid[0] != '\0' && WiFi.status() != WL_CONNECTED) {
     if (streamConnected) {
       stream.stop();
       streamConnected = false;
@@ -1097,27 +1198,18 @@ void loop()
       lastWifiRetryMillis = loopNow;
 #if defined(ESP8266) || defined(ESP32)
       WiFi.disconnect(false);
-#if defined(USE_STATIC_IP) && USE_STATIC_IP == 1
-      {
-        IPAddress static_ip, static_gw, static_subnet;
-        if (static_ip.fromString(STATIC_IP_STR) &&
-            static_gw.fromString(GATEWAY_IP_STR) &&
-            static_subnet.fromString(SUBNET_MASK_STR)) {
-          stream.config(static_ip, static_gw, static_subnet);
-        }
-      }
-#endif
+      applyStaticIpIfConfigured();
 #if defined(WIFI_WPA_SECURITY)
-      WiFi.begin(ssid, wpa_passphrase);
+      WiFi.begin(activeConfig.wifi_ssid, activeConfig.wifi_pass);
 #else
-      WiFi.begin(ssid);
+      WiFi.begin(activeConfig.wifi_ssid);
 #endif
 #endif
     }
   }
 
   // Autonomous self-healing reboot if isolated > 3 minutes
-  if (loopNow - lastTrafficMillis > ISOLATION_REBOOT_TIMEOUT_MS) {
+  if (activeConfig.wifi_ssid[0] != '\0' && (loopNow - lastTrafficMillis > ISOLATION_REBOOT_TIMEOUT_MS)) {
     stream.stop();
     delay(100);
 #if defined(ESP8266) || defined(ESP32)

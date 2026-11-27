@@ -1,8 +1,8 @@
 {
   "id": "standard_firmata_wifi",
   "name": "StandardFirmata WiFi (Legacy)",
-  "description": "Firmware estándar de Firmata sobre red WiFi TCP para NodeMCU ESP8266 (sin autenticación Sysex adicional).",
-  "version": "1.0.0",
+  "description": "Firmware estándar de Firmata sobre red WiFi TCP para NodeMCU ESP8266 con configuración binaria inyectable sin compilador local y recuperación automática WiFi/TCP.",
+  "version": "2.0.0",
   "category": "firmata",
   "author": "Firmata / TerraNode",
   "board": {
