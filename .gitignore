@@ -36,7 +36,9 @@ dist/
 iot_controller/config/backups/*
 !iot_controller/config/backups/.gitkeep
 
-# Firmware Studio builds and workspaces
+# Firmware Studio builds and workspaces (never commit patched .bin with user secrets)
 iot_hardware/firmware/.workspaces/
 *.bin
 *.hex
+# Allow secret-free universal prebuilt base firmwares built by GitHub Actions
+!iot_hardware/firmware/prebuilt/*.bin

@@ -97,7 +97,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add iot_hardware/firmware/prebuilt/*.bin iot_hardware/firmware/prebuilt/index.json
+          git add -- iot_hardware/firmware/prebuilt/*.bin iot_hardware/firmware/prebuilt/index.json
           if git diff --cached --quiet; then
             echo "No binary changes to commit."
           else
