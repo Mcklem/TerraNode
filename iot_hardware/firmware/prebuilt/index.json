@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "generated_at": "2026-11-30T14:27:15.439230+00:00",
+  "templates": {
+    "secure_firmata_wifi": {
+      "template_id": "secure_firmata_wifi",
+      "version": "2.0.0",
+      "fqbn": "esp8266:esp8266:nodemcuv2",
+      "filename": "secure_firmata_wifi.bin",
+      "size_bytes": 297664,
+      "sha256": "34759451f9c038805676f24b2843a151bbe4b51d363fb4c3eb61f528d66e038a",
+      "config_offset": 256484,
+      "config_version": 2
+    },
+    "standard_firmata_wifi": {
+      "template_id": "standard_firmata_wifi",
+      "version": "2.0.0",
+      "fqbn": "esp8266:esp8266:nodemcuv2",
+      "filename": "standard_firmata_wifi.bin",
+      "size_bytes": 296576,
+      "sha256": "79e7a4374a2196a6528c58ba8d3aa2130e930171e05716127d9c60e99cd7a81b",
+      "config_offset": 255484,
+      "config_version": 2
+    }
+  }
+}
