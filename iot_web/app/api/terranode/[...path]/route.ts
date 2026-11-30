@@ -41,10 +41,16 @@ async function forward(request: NextRequest, pathParts: string[]) {
     targetUrl.searchParams.append(key, value)
   })
 
-  const body = ['POST', 'PUT', 'PATCH'].includes(request.method) ? await request.text() : undefined
+  const incomingContentType = request.headers.get('content-type') || ''
+  const isBinaryUpload = incomingContentType.includes('application/octet-stream')
+  const body = ['POST', 'PUT', 'PATCH'].includes(request.method)
+    ? isBinaryUpload
+      ? await request.arrayBuffer()
+      : await request.text()
+    : undefined
 
-  // Mayor tiempo de espera para operaciones pesadas (compilación de firmware, recarga/aplicación de configuración)
-  const isFirmwareBuild = pathParts.includes('firmware') && pathParts.includes('compile')
+  // Mayor tiempo de espera para operaciones pesadas (compilación/sincronización de firmware, recarga de configuración)
+  const isFirmwareBuild = pathParts.includes('firmware') && (pathParts.includes('compile') || pathParts.includes('sync') || pathParts.includes('upload'))
   const isConfigReload = pathParts.includes('apply') || pathParts.includes('config')
   const timeoutMs = isFirmwareBuild ? 120000 : isConfigReload ? 60000 : 30000
 
@@ -77,7 +83,7 @@ async function forward(request: NextRequest, pathParts: string[]) {
       forwardHeaders['Authorization'] = incomingAuth
     }
     if (body) {
-      forwardHeaders['Content-Type'] = 'application/json'
+      forwardHeaders['Content-Type'] = isBinaryUpload ? 'application/octet-stream' : 'application/json'
     }
 
     const response = await fetch(targetUrl.toString(), {

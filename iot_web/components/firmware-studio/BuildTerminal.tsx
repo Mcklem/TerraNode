@@ -113,7 +113,7 @@ export function BuildTerminal({
               <div className="w-2.5 h-2.5 rounded-full bg-primary/60" />
             </div>
             <span className="text-xs font-mono text-muted-foreground ml-2">
-              arduino-cli / compilation stdout
+              TerraNode Binary Patcher (sin compilador local)
             </span>
           </div>
 
@@ -127,7 +127,7 @@ export function BuildTerminal({
             build.compiler_output
           ) : (
             <div className="text-muted-foreground py-8 text-center italic">
-              Código fuente generado correctamente. Haz clic en "Iniciar Compilación" para generar el archivo binario (.bin) o descarga el código fuente modificado.
+              Configuración validada. Haz clic en &quot;Generar Binario (.bin)&quot; para inyectar tus parámetros en el firmware universal precompilado (en milisegundos, sin compilador local) o descarga el código fuente (.zip).
             </div>
           )}
         </div>
@@ -177,12 +177,12 @@ export function BuildTerminal({
               {isCompiling ? (
                 <>
                   <RotateCw size={14} className="animate-spin" />
-                  <span>Compilando...</span>
+                  <span>Generando binario...</span>
                 </>
               ) : (
                 <>
                   <Play size={14} />
-                  <span>Iniciar Compilación (.bin)</span>
+                  <span>Generar Binario (.bin)</span>
                 </>
               )}
             </button>

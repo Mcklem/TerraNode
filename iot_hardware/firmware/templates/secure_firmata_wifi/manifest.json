@@ -1,8 +1,8 @@
 {
   "id": "secure_firmata_wifi",
   "name": "Secure StandardFirmata WiFi",
-  "description": "Firmware oficial protegido de TerraNode para NodeMCU ESP8266 con autenticación Sysex por token único, watchdog fail-safe con liberación de sockets zombi, heartbeat bidireccional y auto-recuperación remota.",
-  "version": "1.3.0",
+  "description": "Firmware oficial protegido de TerraNode para NodeMCU ESP8266 con autenticación Sysex por token único, configuración binaria inyectable sin compilador local, watchdog fail-safe con liberación de sockets zombi y auto-recuperación remota.",
+  "version": "2.0.0",
   "category": "firmata",
   "author": "TerraNode Engineering",
   "board": {

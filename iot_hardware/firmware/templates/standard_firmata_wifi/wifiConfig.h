@@ -247,7 +247,8 @@ char wep_key[] = "your_wep_key";
 #ifdef SERVER_IP
   WiFiClientStream stream(IPAddress(SERVER_IP), SERVER_PORT);
 #else
-  WiFiServerStream stream(SERVER_PORT);
+  extern WiFiServerStream* g_stream;
+  #define stream (*g_stream)
 #endif
 
 /*==============================================================================

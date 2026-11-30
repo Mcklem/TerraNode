@@ -1,6 +1,6 @@
 import os
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -20,17 +20,97 @@ class ConfigurationPayload(BaseModel):
 class CompilePayload(BaseModel):
     force_mock: bool = Field(
         default=False,
-        description="Fuerza el uso del driver simulador en lugar del compilador real.",
+        description="Solo para pruebas automatizadas: fuerza el driver simulado.",
     )
+
+
+class GitHubPrebuiltSyncPayload(BaseModel):
+    repo: str = Field(
+        ...,
+        description="Repositorio GitHub en formato 'propietario/repositorio' con los releases precompilados.",
+    )
+    tag: str = Field(
+        default="firmware-latest",
+        description="Etiqueta del GitHub Release (por defecto 'firmware-latest').",
+    )
+    template_id: Optional[str] = Field(
+        default=None,
+        description="Si se especifica, sincroniza solo esa plantilla.",
+    )
+
+
+@router.get("/prebuilt", summary="Estado de los binarios base precompilados (sin compilador local)")
+async def get_prebuilt_firmware_status(
+    service: FirmwareService = Depends(get_firmware_service),
+) -> Dict[str, Any]:
+    """Informa qué plantillas tienen su binario universal ESP8266 listo para inyección y flasheo Web Serial."""
+    return service.get_prebuilt_status()
+
+
+@router.post(
+    "/prebuilt/{template_id}/upload",
+    summary="Subir binario base universal (.bin) compilado en GitHub Actions",
+)
+async def upload_prebuilt_firmware(
+    template_id: str,
+    request: Request,
+    service: FirmwareService = Depends(get_firmware_service),
+) -> Dict[str, Any]:
+    """Recibe un archivo .bin (application/octet-stream), valida cabecera ESP8266, CRC8266 y bloque TNCFG_MAGIC_V2!."""
+    raw_bytes = await request.body()
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cuerpo de archivo vacío. Envía el binario .bin como application/octet-stream.",
+        )
+    try:
+        return service.install_prebuilt_binary(template_id, raw_bytes)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(e),
+        )
+
+
+@router.post(
+    "/prebuilt/sync",
+    summary="Descargar binarios base precompilados desde GitHub Releases",
+)
+async def sync_prebuilt_firmwares(
+    payload: GitHubPrebuiltSyncPayload,
+    service: FirmwareService = Depends(get_firmware_service),
+) -> Dict[str, Any]:
+    """Descarga los binarios universales oficiales desde GitHub Releases y verifica su integridad."""
+    try:
+        return await service.sync_prebuilt_from_github(
+            repo=payload.repo,
+            tag=payload.tag,
+            template_id=payload.template_id,
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(e),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Error descargando binarios desde GitHub Releases: {e}",
+        )
 
 
 @router.get("/templates", summary="Listar catálogo de plantillas de firmware")
 async def list_templates(
     service: FirmwareService = Depends(get_firmware_service),
 ) -> List[Dict[str, Any]]:
-    """Devuelve la lista de plantillas de firmware disponibles en el catálogo."""
+    """Devuelve la lista de plantillas de firmware disponibles junto con el estado de su binario base."""
     manifests = service.list_templates()
-    return [m.model_dump() for m in manifests]
+    enriched = []
+    for m in manifests:
+        d = m.model_dump()
+        d["prebuilt"] = service.prebuilt_driver.inspect_prebuilt(m.id)
+        enriched.append(d)
+    return enriched
 
 
 @router.get("/templates/{template_id}", summary="Detalles y documentación de plantilla")
@@ -38,13 +118,14 @@ async def get_template_details(
     template_id: str,
     service: FirmwareService = Depends(get_firmware_service),
 ) -> Dict[str, Any]:
-    """Devuelve el manifiesto completo y documentación README de la plantilla especificada."""
+    """Devuelve el manifiesto completo, README y estado de binario base de la plantilla especificada."""
     details = service.get_template(template_id)
     if not details:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Plantilla de firmware no encontrada: '{template_id}'",
         )
+    details["prebuilt"] = service.prebuilt_driver.inspect_prebuilt(template_id)
     return details
 
 

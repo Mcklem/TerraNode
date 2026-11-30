@@ -1,0 +1,129 @@
+name: Build Prebuilt ESP8266 Firmwares
+
+# Compiles universal ESP8266 firmware binaries in GitHub's free ubuntu-latest runner
+# so TerraNode hosts NEVER need arduino-cli, Arduino IDE, or local toolchains.
+#
+# Automatic behavior:
+#   - On any push touching firmware templates or this pipeline: compiles, verifies,
+#     and automatically commits updated .bin files to iot_hardware/firmware/prebuilt/
+#     (with [skip ci] + GITHUB_TOKEN anti-loop protection).
+#   - On push to main/master: also updates the 'firmware-latest' GitHub Release.
+#   - On manual Run workflow (workflow_dispatch): both commit_to_repo and
+#     publish_release are enabled by default.
+
+on:
+  push:
+    paths:
+      - "iot_hardware/firmware/templates/**"
+      - "scripts/build_prebuilt_firmware.py"
+      - ".github/workflows/build-firmware.yml"
+  workflow_dispatch:
+    inputs:
+      commit_to_repo:
+        description: "Confirmar y subir los .bin actualizados a iot_hardware/firmware/prebuilt/"
+        type: boolean
+        default: true
+      publish_release:
+        description: "Publicar/actualizar también el GitHub Release 'firmware-latest'"
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-prebuilt-firmware-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-esp8266-firmwares:
+    name: Compile Universal ESP8266 Firmwares
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install minimal Python dependency for manifest parsing
+        run: python -m pip install --quiet "pydantic>=2.0.0"
+
+      - name: Cache Arduino ESP8266 core & libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp8266-3.1.2-firmata-2.5.9-${{ hashFiles('iot_hardware/firmware/templates/*/manifest.json') }}
+          restore-keys: |
+            arduino-esp8266-3.1.2-firmata-2.5.9-
+
+      - name: Install arduino-cli (CI runner only)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR="$HOME/.local/bin" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install ESP8266 board core and Firmata library
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+          arduino-cli core update-index
+          if ! arduino-cli core list | grep -q "esp8266:esp8266"; then
+            arduino-cli core install esp8266:esp8266@3.1.2
+          fi
+          arduino-cli lib install "Firmata@2.5.9"
+
+      - name: Build and verify universal prebuilt binaries
+        env:
+          PYTHONPATH: iot_controller
+        run: python scripts/build_prebuilt_firmware.py
+
+      - name: Upload compiled binaries as Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: terranode-prebuilt-firmwares
+          path: |
+            iot_hardware/firmware/prebuilt/*.bin
+            iot_hardware/firmware/prebuilt/index.json
+          retention-days: 90
+
+      - name: Commit prebuilt binaries back to repository
+        if: ${{ github.event_name == 'push' || inputs.commit_to_repo == true }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- iot_hardware/firmware/prebuilt/*.bin iot_hardware/firmware/prebuilt/index.json
+          if git diff --cached --quiet; then
+            echo "No binary changes to commit."
+          else
+            git commit -m "chore(firmware): update prebuilt ESP8266 universal binaries [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+      - name: Publish or update 'firmware-latest' GitHub Release
+        if: >-
+          ${{
+            (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) ||
+            (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
+          }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view firmware-latest >/dev/null 2>&1; then
+            gh release upload firmware-latest \
+              iot_hardware/firmware/prebuilt/*.bin \
+              iot_hardware/firmware/prebuilt/index.json \
+              --clobber
+          else
+            gh release create firmware-latest \
+              iot_hardware/firmware/prebuilt/*.bin \
+              iot_hardware/firmware/prebuilt/index.json \
+              --title "TerraNode Prebuilt Universal Firmwares (Latest)" \
+              --notes "Universal ESP8266 firmware binaries built automatically via GitHub Actions. TerraNode Firmware Studio patches user WiFi/IP/Auth configuration into these binaries in pure Python with zero local compiler dependencies."
+          fi

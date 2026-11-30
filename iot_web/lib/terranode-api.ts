@@ -20,6 +20,9 @@ import {
   FirmwareManifestSchema,
   BuildRecordSchema,
   PaginatedFirmwareHistorySchema,
+  PrebuiltTemplateStatusSchema,
+  PrebuiltStatusResponseSchema,
+  GitHubPrebuiltSyncResponseSchema,
   BatterySnapshotSchema,
   BatteryProviderMetaSchema,
   DiscoveredBatteryDeviceSchema,
@@ -49,6 +52,9 @@ import {
   type FirmwareParameter,
   type BuildRecord,
   type PaginatedFirmwareHistory,
+  type PrebuiltTemplateStatus,
+  type PrebuiltStatusResponse,
+  type GitHubPrebuiltSyncResponse,
   type BatteryStatus,
   type ChargeState,
   type BatteryProtectionFlag,
@@ -403,6 +409,35 @@ export const getFirmwareBinaryUrl = (buildId: string): string =>
 
 export const getFirmwareSourceUrl = (buildId: string): string =>
   `/api/terranode/firmware/builds/${encodeURIComponent(buildId)}/source`
+
+export const fetchPrebuiltFirmwareStatus = (signal?: AbortSignal) =>
+  apiFetch<PrebuiltStatusResponse>('/firmware/prebuilt', PrebuiltStatusResponseSchema, { signal })
+
+export const syncPrebuiltFromGitHub = (repo: string, tag = 'firmware-latest', templateId?: string) =>
+  apiFetch<GitHubPrebuiltSyncResponse>('/firmware/prebuilt/sync', GitHubPrebuiltSyncResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify({ repo, tag, template_id: templateId || undefined }),
+  })
+
+export const uploadPrebuiltBinary = async (
+  templateId: string,
+  file: File
+): Promise<PrebuiltTemplateStatus> => {
+  const buf = await file.arrayBuffer()
+  const res = await fetch(
+    `/api/terranode/firmware/prebuilt/${encodeURIComponent(templateId)}/upload`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf,
+    }
+  )
+  const payload = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(payload?.detail || `Error HTTP ${res.status} subiendo binario base.`)
+  }
+  return PrebuiltTemplateStatusSchema.parse(payload)
+}
 
 /* ==============================================================================
  * BATTERY MONITORING API CLIENT FUNCTIONS (MULTI-PROVIDER READ-ONLY)

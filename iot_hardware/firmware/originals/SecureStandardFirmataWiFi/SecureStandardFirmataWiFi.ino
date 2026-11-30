@@ -389,6 +389,13 @@ void reportDigitalCallback(byte port, int value) {
 
 void sysexCallback(byte command, byte argc, byte *argv) {
   if (command == SYSEX_HEARTBEAT_PING) {
+    // 0x7A (SAMPLING_INTERVAL) also serves as TerraNode's backwards-compatible heartbeat PING
+    if (argc > 1) {
+      samplingInterval = argv[0] + (argv[1] << 7);
+      if (samplingInterval < MINIMUM_SAMPLING_INTERVAL) {
+        samplingInterval = MINIMUM_SAMPLING_INTERVAL;
+      }
+    }
     unsigned long now = millis();
     if (isNodeAuthenticated) {
       lastTrafficMillis = now;
@@ -492,14 +499,6 @@ void sysexCallback(byte command, byte argc, byte *argv) {
       }
       Firmata.write(END_SYSEX);
       stream.flush();
-      return;
-    case SAMPLING_INTERVAL:
-      if (argc > 1) {
-        samplingInterval = argv[0] + (argv[1] << 7);
-        if (samplingInterval < MINIMUM_SAMPLING_INTERVAL) {
-          samplingInterval = MINIMUM_SAMPLING_INTERVAL;
-        }
-      }
       return;
   }
 

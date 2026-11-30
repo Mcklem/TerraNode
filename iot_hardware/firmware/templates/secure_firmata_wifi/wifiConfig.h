@@ -61,8 +61,9 @@ char wpa_passphrase[] = SECRET_WIFI_PASS;
 // STEP 3: Server Port
 #define SERVER_PORT {{SERVER_PORT}}
 
-// STEP 4: Server Stream Instance
-WiFiServerStream stream(SERVER_PORT);
+// STEP 4: Server Stream Pointer (initialized in setup() from TerraNodeConfigBlock)
+extern WiFiServerStream* g_stream;
+#define stream (*g_stream)
 
 // STEP 5: Pin Ignore Macros
 #if defined(ESP8266_WIFI) && defined(SERIAL_DEBUG)
