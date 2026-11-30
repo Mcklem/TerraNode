@@ -644,14 +644,6 @@ void sysexCallback(byte command, byte argc, byte *argv)
   unsigned int delayTime;
 
   switch (command) {
-    case SYSEX_HEARTBEAT_PING:
-      lastTrafficMillis = millis();
-      {
-        byte pong[1] = { 1 };
-        Firmata.sendSysex(SYSEX_HEARTBEAT_PONG, 1, pong);
-        stream.flush();
-      }
-      break;
     case I2C_REQUEST:
       mode = argv[1] & I2C_READ_WRITE_MODE_MASK;
       if (argv[1] & I2C_10BIT_ADDRESS_MODE_MASK) {
@@ -778,13 +770,18 @@ void sysexCallback(byte command, byte argc, byte *argv)
       }
       break;
     case SAMPLING_INTERVAL:
+      // 0x7A (SAMPLING_INTERVAL) also serves as TerraNode's backwards-compatible SYSEX_HEARTBEAT_PING
       if (argc > 1) {
         samplingInterval = argv[0] + (argv[1] << 7);
         if (samplingInterval < MINIMUM_SAMPLING_INTERVAL) {
           samplingInterval = MINIMUM_SAMPLING_INTERVAL;
         }
-      } else {
-        //Firmata.sendString("Not enough data");
+      }
+      lastTrafficMillis = millis();
+      {
+        byte pong[1] = { 1 };
+        Firmata.sendSysex(SYSEX_HEARTBEAT_PONG, 1, pong);
+        stream.flush();
       }
       break;
     case EXTENDED_ANALOG:
