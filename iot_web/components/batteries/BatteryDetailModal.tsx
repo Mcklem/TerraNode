@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   Activity,
@@ -47,25 +47,48 @@ export function BatteryDetailModal({
   const [metric, setMetric] = useState<ChartMetric>('soc_percent')
   const [history, setHistory] = useState<BatteryHistoryRecord[]>([])
   const [loadingHist, setLoadingHist] = useState(false)
+  const [histError, setHistError] = useState('')
+  const histAbortRef = useRef<AbortController | null>(null)
+  const batteryId = battery?.id ?? null
 
   const loadHistory = useCallback(async () => {
-    if (!battery) return
-    setLoadingHist(true)
-    try {
-      const res = await fetchBatteryHistory(battery.id, hours, 500, 0, 'asc')
-      setHistory(Array.isArray(res?.data) ? res.data : [])
-    } catch {
-      setHistory([])
-    } finally {
-      setLoadingHist(false)
+    if (!batteryId) return
+    if (histAbortRef.current) {
+      histAbortRef.current.abort()
     }
-  }, [battery, hours])
+    const controller = new AbortController()
+    histAbortRef.current = controller
+
+    setLoadingHist(true)
+    setHistError('')
+    try {
+      // Request newest 500 points (desc) so recent data is never truncated on busy intervals,
+      // then sort ascending chronologically for SVG chart plotting.
+      const res = await fetchBatteryHistory(batteryId, hours, 500, 0, 'desc', controller.signal)
+      if (histAbortRef.current !== controller || controller.signal.aborted) return
+      const rows = Array.isArray(res?.data) ? [...res.data].sort((a, b) => a.timestamp - b.timestamp) : []
+      setHistory(rows)
+    } catch (e: any) {
+      if (histAbortRef.current !== controller || controller.signal.aborted || e?.name === 'AbortError') return
+      setHistory([])
+      setHistError(e instanceof Error ? e.message : 'No se pudo cargar el historial de batería')
+    } finally {
+      if (histAbortRef.current === controller) {
+        setLoadingHist(false)
+      }
+    }
+  }, [batteryId, hours])
 
   useEffect(() => {
-    if (battery) {
+    if (batteryId) {
       loadHistory()
     }
-  }, [battery, loadHistory])
+    return () => {
+      if (histAbortRef.current) {
+        histAbortRef.current.abort()
+      }
+    }
+  }, [batteryId, loadHistory])
 
   const seriesPoints = useMemo(() => {
     return history
@@ -379,6 +402,11 @@ export function BatteryDetailModal({
               {loadingHist ? (
                 <div className="py-10 text-center text-xs font-mono text-muted-foreground">
                   Cargando historial…
+                </div>
+              ) : histError ? (
+                <div className="py-8 text-center text-xs font-mono text-destructive flex flex-col items-center gap-2">
+                  <AlertTriangle size={18} />
+                  <span>{histError}</span>
                 </div>
               ) : svgPaths && chartStats ? (
                 <svg viewBox="0 0 760 160" className="w-full h-44 overflow-visible select-none">

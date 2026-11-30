@@ -39,6 +39,35 @@ class TestScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(events), 1)
         self.assertEqual(events[0].sender, "s1")
 
+    async def test_scheduler_deduplicates_repeated_error_status_events(self):
+        """Persistent sensor errors must not flood device.status_changed every poll cycle."""
+        status_events = []
+        self.bus.subscribe("device.status_changed", lambda e: status_events.append(e))
+
+        sensor = self.dm.get_device("s1")
+        call_count = 0
+
+        async def _flaky_read():
+            nonlocal call_count
+            call_count += 1
+            if call_count <= 2:
+                return {"id": "s1", "status": "ERROR", "value": None, "unit": "raw"}
+            return {"id": "s1", "status": "OK", "value": 420.0, "unit": "raw"}
+
+        sensor.read = _flaky_read
+        sensor.poll_interval = 1
+
+        await self.scheduler.start()
+        await asyncio.sleep(2.4)
+        await self.scheduler.stop()
+
+        # Expect at most 1 ERROR transition + 1 OK recovery transition (never duplicate ERROR spam)
+        statuses = [e.payload.get("status") for e in status_events]
+        self.assertGreaterEqual(call_count, 2)
+        self.assertEqual(statuses.count("ERROR"), 1)
+        if call_count >= 3:
+            self.assertEqual(statuses, ["ERROR", "OK"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@ import asyncio
 import os
 import time
 from typing import Any, Dict, List, Optional
-from sqlalchemy import Float, Index, Integer, String, Text, create_engine, select, text
+from sqlalchemy import Float, Index, Integer, String, Text, create_engine, event, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from core.settings import settings
 from utils.logging import get_logger
@@ -187,6 +187,22 @@ class Database:
             connect_args=connect_args,
             echo=False,
         )
+
+        # Apply per-connection SQLite performance and lock-resilience PRAGMAs to EVERY pooled connection
+        if self.database_url.startswith("sqlite"):
+            @event.listens_for(self.engine, "connect")
+            def _set_sqlite_pragmas(dbapi_connection, _connection_record):
+                cursor = dbapi_connection.cursor()
+                try:
+                    cursor.execute("PRAGMA synchronous=NORMAL;")
+                    cursor.execute("PRAGMA busy_timeout=10000;")
+                    cursor.execute("PRAGMA temp_store=MEMORY;")
+                    cursor.execute("PRAGMA cache_size=-16000;")
+                except Exception:
+                    pass
+                finally:
+                    cursor.close()
+
         self.SessionFactory = sessionmaker(bind=self.engine, expire_on_commit=False)
 
         def _create_tables():

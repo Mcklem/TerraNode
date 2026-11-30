@@ -5,6 +5,7 @@ import {
   fetchActuatorsHistory,
   fetchBatteriesHistory,
   fetchEventsHistory,
+  fetchHistorySummary,
   fetchMeasurementsHistory,
   fetchNodesHistory,
   fetchSchedulesHistory,
@@ -75,6 +76,7 @@ export function useHistory() {
   })
 
   const activeAbortRef = useRef<AbortController | null>(null)
+  const totalsAbortRef = useRef<AbortController | null>(null)
 
   const [debouncedDeviceId, setDebouncedDeviceId] = useState('')
   const [debouncedBatteryId, setDebouncedBatteryId] = useState('')
@@ -96,24 +98,24 @@ export function useHistory() {
     return () => clearTimeout(timer)
   }, [deviceIdFilter, batteryIdFilter, nodeIdFilter, scheduleIdFilter, sourceFilter, topicFilter])
 
-  // Carga de totales de las categorías para las pestañas
-  const loadTotals = useCallback(async (signal?: AbortSignal) => {
+  // Carga de totales en una sola petición consolidada (/history/summary)
+  const loadTotals = useCallback(async () => {
+    if (totalsAbortRef.current) {
+      totalsAbortRef.current.abort()
+    }
+    const controller = new AbortController()
+    totalsAbortRef.current = controller
+
     try {
-      const [m, b, a, n, s, e] = await Promise.all([
-        fetchMeasurementsHistory(undefined, 1, 0, signal),
-        fetchBatteriesHistory(undefined, 1, 0, signal).catch(() => ({ total: 0, data: [] })),
-        fetchActuatorsHistory(undefined, undefined, 1, 0, signal),
-        fetchNodesHistory(undefined, 1, 0, signal),
-        fetchSchedulesHistory(undefined, undefined, 1, 0, signal),
-        fetchEventsHistory(undefined, 1, 0, signal),
-      ])
+      const summary = await fetchHistorySummary(controller.signal)
+      if (totalsAbortRef.current !== controller || controller.signal.aborted) return
       setTotals({
-        measurements: m?.total ?? 0,
-        batteries: b?.total ?? 0,
-        actuators: a?.total ?? 0,
-        nodes: n?.total ?? 0,
-        schedules: s?.total ?? 0,
-        events: e?.total ?? 0,
+        measurements: summary?.measurements ?? 0,
+        batteries: summary?.batteries ?? 0,
+        actuators: summary?.actuators ?? 0,
+        nodes: summary?.nodes ?? 0,
+        schedules: summary?.schedules ?? 0,
+        events: summary?.events ?? 0,
       })
     } catch {
       // Ignorar errores silenciosos en la precarga de contadores
@@ -135,16 +137,22 @@ export function useHistory() {
     try {
       if (activeTab === 'measurements') {
         const res = await fetchMeasurementsHistory(debouncedDeviceId || undefined, limit, offset, controller.signal)
+        if (activeAbortRef.current !== controller || controller.signal.aborted) return
         const records = Array.isArray(res?.data) ? res.data : []
         const total = typeof res?.total === 'number' ? res.total : records.length
         setMeasurementsData({ total, records })
-        setTotals((prev) => ({ ...prev, measurements: total }))
+        if (!debouncedDeviceId) {
+          setTotals((prev) => ({ ...prev, measurements: total }))
+        }
       } else if (activeTab === 'batteries') {
         const res = await fetchBatteriesHistory(debouncedBatteryId || undefined, limit, offset, controller.signal)
+        if (activeAbortRef.current !== controller || controller.signal.aborted) return
         const records = Array.isArray(res?.data) ? res.data : []
         const total = typeof res?.total === 'number' ? res.total : records.length
         setBatteriesData({ total, records })
-        setTotals((prev) => ({ ...prev, batteries: total }))
+        if (!debouncedBatteryId) {
+          setTotals((prev) => ({ ...prev, batteries: total }))
+        }
       } else if (activeTab === 'actuators') {
         const res = await fetchActuatorsHistory(
           debouncedDeviceId || undefined,
@@ -153,16 +161,22 @@ export function useHistory() {
           offset,
           controller.signal
         )
+        if (activeAbortRef.current !== controller || controller.signal.aborted) return
         const records = Array.isArray(res?.data) ? res.data : []
         const total = typeof res?.total === 'number' ? res.total : records.length
         setActuatorsData({ total, records })
-        setTotals((prev) => ({ ...prev, actuators: total }))
+        if (!debouncedDeviceId && !debouncedSource) {
+          setTotals((prev) => ({ ...prev, actuators: total }))
+        }
       } else if (activeTab === 'nodes') {
         const res = await fetchNodesHistory(debouncedNodeId || undefined, limit, offset, controller.signal)
+        if (activeAbortRef.current !== controller || controller.signal.aborted) return
         const records = Array.isArray(res?.data) ? res.data : []
         const total = typeof res?.total === 'number' ? res.total : records.length
         setNodesData({ total, records })
-        setTotals((prev) => ({ ...prev, nodes: total }))
+        if (!debouncedNodeId) {
+          setTotals((prev) => ({ ...prev, nodes: total }))
+        }
       } else if (activeTab === 'schedules') {
         const res = await fetchSchedulesHistory(
           debouncedScheduleId || undefined,
@@ -171,23 +185,32 @@ export function useHistory() {
           offset,
           controller.signal
         )
+        if (activeAbortRef.current !== controller || controller.signal.aborted) return
         const records = Array.isArray(res?.data) ? res.data : []
         const total = typeof res?.total === 'number' ? res.total : records.length
         setSchedulesData({ total, records })
-        setTotals((prev) => ({ ...prev, schedules: total }))
+        if (!debouncedScheduleId && !debouncedDeviceId) {
+          setTotals((prev) => ({ ...prev, schedules: total }))
+        }
       } else if (activeTab === 'events') {
         const res = await fetchEventsHistory(debouncedTopic || undefined, limit, offset, controller.signal)
+        if (activeAbortRef.current !== controller || controller.signal.aborted) return
         const records = Array.isArray(res?.data) ? res.data : []
         const total = typeof res?.total === 'number' ? res.total : records.length
         setEventsData({ total, records })
-        setTotals((prev) => ({ ...prev, events: total }))
+        if (!debouncedTopic) {
+          setTotals((prev) => ({ ...prev, events: total }))
+        }
       }
     } catch (e: any) {
-      if (e?.name !== 'AbortError') {
-        setError(e instanceof Error ? e.message : 'No se pudieron cargar los registros de histórico')
+      if (activeAbortRef.current !== controller || controller.signal.aborted || e?.name === 'AbortError') {
+        return
       }
+      setError(e instanceof Error ? e.message : 'No se pudieron cargar los registros de histórico')
     } finally {
-      setLoading(false)
+      if (activeAbortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }, [
     activeTab,
@@ -203,11 +226,26 @@ export function useHistory() {
 
   useEffect(() => {
     loadTotals()
-  }, [loadTotals, activeTab])
+    return () => {
+      if (totalsAbortRef.current) {
+        totalsAbortRef.current.abort()
+      }
+    }
+  }, [loadTotals])
 
   useEffect(() => {
     loadData()
+    return () => {
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort()
+      }
+    }
   }, [loadData])
+
+  const refresh = useCallback(() => {
+    loadTotals()
+    return loadData()
+  }, [loadTotals, loadData])
 
   const handleTabChange = (tab: HistoryTab) => {
     setActiveTab(tab)
@@ -247,6 +285,6 @@ export function useHistory() {
     nodesData,
     schedulesData,
     eventsData,
-    refresh: loadData,
+    refresh,
   }
 }

@@ -109,6 +109,14 @@ class TestStorage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sched_logs[0].duration, 900.0)
         self.assertEqual(sched_logs[0].status, "SUCCESS")
 
+    async def test_enqueue_does_not_block_when_queue_full(self):
+        """Regression test: full write queue must drop cleanly without blocking EventBus."""
+        self.sm._queue = asyncio.Queue(maxsize=1)
+        self.sm._enqueue(MeasurementModel(timestamp=1.0, device_id="s1", value=1.0, unit="%", status="OK"))
+        self.sm._enqueue(MeasurementModel(timestamp=2.0, device_id="s1", value=2.0, unit="%", status="OK"))
+        self.assertEqual(self.sm._queue.qsize(), 1)
+        self.assertGreaterEqual(self.sm._dropped_items, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

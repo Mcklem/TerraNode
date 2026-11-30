@@ -1,3 +1,4 @@
+import time
 from fastapi import APIRouter, Depends, Query
 from typing import Any, Dict, Generic, List, Optional, TypeVar
 from pydantic import BaseModel, Field, ConfigDict
@@ -138,38 +139,82 @@ class PaginatedBatteriesHistoryResponse(BaseModel):
     data: List[BatteryHistoryRecord] = Field(..., description="Lista de lecturas de baterías")
 
 
+class HistorySummaryResponse(BaseModel):
+    measurements: int = Field(0, description="Total de mediciones de sensores")
+    batteries: int = Field(0, description="Total de lecturas de baterías")
+    actuators: int = Field(0, description="Total de eventos de actuadores")
+    nodes: int = Field(0, description="Total de eventos de conexión de nodos")
+    schedules: int = Field(0, description="Total de ejecuciones del scheduler")
+    events: int = Field(0, description="Total de eventos en el bus")
+
+
+@router.get(
+    "/summary",
+    response_model=HistorySummaryResponse,
+    summary="Resumen de contadores de tablas históricas",
+    description="Retorna en una sola consulta los totales de registros de todas las categorías históricas.",
+)
+async def get_history_summary(
+    db: Database = Depends(get_database),
+):
+    def _query(session):
+        return {
+            "measurements": session.scalar(select(func.count(MeasurementModel.id))) or 0,
+            "batteries": session.scalar(select(func.count(BatteryHistoryModel.id))) or 0,
+            "actuators": session.scalar(select(func.count(ActuatorHistoryModel.id))) or 0,
+            "nodes": session.scalar(select(func.count(NodeHistoryModel.id))) or 0,
+            "schedules": session.scalar(select(func.count(ScheduleHistoryModel.id))) or 0,
+            "events": session.scalar(select(func.count(EventModel.id))) or 0,
+        }
+
+    return await db.run_in_session(_query, read_only=True)
+
+
 @router.get(
     "/measurements",
     response_model=PaginatedMeasurementsResponse,
     summary="Consultar historial de telemetría de sensores (Paginado)",
-    description="Retorna las lecturas históricas almacenadas de los sensores con soporte para filtrado por `device_id` y paginación (`limit`, `offset`), ordenadas de más reciente a más antigua.",
+    description="Retorna las lecturas históricas almacenadas de los sensores con soporte para filtrado por `device_id`, ventana temporal opcional (`hours`) y paginación (`limit`, `offset`).",
 )
 async def get_measurements_history(
     device_id: Optional[str] = Query(None, description="Filtrar por ID específico de sensor (ej. 'ldr_01')"),
+    hours: Optional[float] = Query(None, ge=0.1, le=720.0, description="Filtrar lecturas de las últimas N horas"),
     order: str = Query("desc", description="Orden de clasificación por fecha ('desc' o 'asc')"),
     limit: int = Query(50, ge=1, le=500, description="Cantidad máxima de registros a retornar"),
     offset: int = Query(0, ge=0, description="Número de registros a omitir para paginación"),
     db: Database = Depends(get_database),
 ):
+    cutoff = (time.time() - hours * 3600.0) if hours is not None else None
+
     def _query(session):
         stmt_count = select(func.count(MeasurementModel.id))
         order_clause = MeasurementModel.timestamp.asc() if order == "asc" else MeasurementModel.timestamp.desc()
-        stmt_data = select(MeasurementModel).order_by(order_clause)
+        stmt_data = select(
+            MeasurementModel.id,
+            MeasurementModel.timestamp,
+            MeasurementModel.device_id,
+            MeasurementModel.value,
+            MeasurementModel.unit,
+            MeasurementModel.status,
+        ).order_by(order_clause)
 
         if device_id:
             stmt_count = stmt_count.where(MeasurementModel.device_id == device_id)
             stmt_data = stmt_data.where(MeasurementModel.device_id == device_id)
+        if cutoff is not None:
+            stmt_count = stmt_count.where(MeasurementModel.timestamp >= cutoff)
+            stmt_data = stmt_data.where(MeasurementModel.timestamp >= cutoff)
 
         total = session.scalar(stmt_count) or 0
-        records = session.scalars(stmt_data.limit(limit).offset(offset)).all()
-        return total, records
+        rows = session.execute(stmt_data.limit(limit).offset(offset)).mappings().all()
+        return total, [dict(r) for r in rows]
 
     total, records = await db.run_in_session(_query, read_only=True)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "data": [MeasurementRecord.model_validate(r) for r in records],
+        "data": records,
     }
 
 
@@ -188,7 +233,14 @@ async def get_actuators_history(
 ):
     def _query(session):
         stmt_count = select(func.count(ActuatorHistoryModel.id))
-        stmt_data = select(ActuatorHistoryModel).order_by(ActuatorHistoryModel.timestamp.desc())
+        stmt_data = select(
+            ActuatorHistoryModel.id,
+            ActuatorHistoryModel.timestamp,
+            ActuatorHistoryModel.device_id,
+            ActuatorHistoryModel.state,
+            ActuatorHistoryModel.source,
+            ActuatorHistoryModel.user_id,
+        ).order_by(ActuatorHistoryModel.timestamp.desc())
 
         if device_id:
             stmt_count = stmt_count.where(ActuatorHistoryModel.device_id == device_id)
@@ -198,15 +250,15 @@ async def get_actuators_history(
             stmt_data = stmt_data.where(ActuatorHistoryModel.source == source)
 
         total = session.scalar(stmt_count) or 0
-        records = session.scalars(stmt_data.limit(limit).offset(offset)).all()
-        return total, records
+        rows = session.execute(stmt_data.limit(limit).offset(offset)).mappings().all()
+        return total, [dict(r) for r in rows]
 
     total, records = await db.run_in_session(_query, read_only=True)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "data": [ActuatorHistoryRecord.model_validate(r) for r in records],
+        "data": records,
     }
 
 
@@ -224,22 +276,30 @@ async def get_nodes_history(
 ):
     def _query(session):
         stmt_count = select(func.count(NodeHistoryModel.id))
-        stmt_data = select(NodeHistoryModel).order_by(NodeHistoryModel.timestamp.desc())
+        stmt_data = select(
+            NodeHistoryModel.id,
+            NodeHistoryModel.timestamp,
+            NodeHistoryModel.node_id,
+            NodeHistoryModel.host,
+            NodeHistoryModel.port,
+            NodeHistoryModel.driver,
+            NodeHistoryModel.event,
+        ).order_by(NodeHistoryModel.timestamp.desc())
 
         if node_id:
             stmt_count = stmt_count.where(NodeHistoryModel.node_id == node_id)
             stmt_data = stmt_data.where(NodeHistoryModel.node_id == node_id)
 
         total = session.scalar(stmt_count) or 0
-        records = session.scalars(stmt_data.limit(limit).offset(offset)).all()
-        return total, records
+        rows = session.execute(stmt_data.limit(limit).offset(offset)).mappings().all()
+        return total, [dict(r) for r in rows]
 
     total, records = await db.run_in_session(_query, read_only=True)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "data": [NodeHistoryRecord.model_validate(r) for r in records],
+        "data": records,
     }
 
 
@@ -258,7 +318,16 @@ async def get_schedules_history(
 ):
     def _query(session):
         stmt_count = select(func.count(ScheduleHistoryModel.id))
-        stmt_data = select(ScheduleHistoryModel).order_by(ScheduleHistoryModel.timestamp.desc())
+        stmt_data = select(
+            ScheduleHistoryModel.id,
+            ScheduleHistoryModel.timestamp,
+            ScheduleHistoryModel.schedule_id,
+            ScheduleHistoryModel.device_id,
+            ScheduleHistoryModel.action,
+            ScheduleHistoryModel.event_type,
+            ScheduleHistoryModel.duration,
+            ScheduleHistoryModel.status,
+        ).order_by(ScheduleHistoryModel.timestamp.desc())
 
         if schedule_id:
             stmt_count = stmt_count.where(ScheduleHistoryModel.schedule_id == schedule_id)
@@ -268,15 +337,15 @@ async def get_schedules_history(
             stmt_data = stmt_data.where(ScheduleHistoryModel.device_id == device_id)
 
         total = session.scalar(stmt_count) or 0
-        records = session.scalars(stmt_data.limit(limit).offset(offset)).all()
-        return total, records
+        rows = session.execute(stmt_data.limit(limit).offset(offset)).mappings().all()
+        return total, [dict(r) for r in rows]
 
     total, records = await db.run_in_session(_query, read_only=True)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "data": [ScheduleHistoryRecord.model_validate(r) for r in records],
+        "data": records,
     }
 
 
@@ -294,22 +363,28 @@ async def get_events_history(
 ):
     def _query(session):
         stmt_count = select(func.count(EventModel.id))
-        stmt_data = select(EventModel).order_by(EventModel.timestamp.desc())
+        stmt_data = select(
+            EventModel.id,
+            EventModel.timestamp,
+            EventModel.topic,
+            EventModel.sender,
+            EventModel.payload,
+        ).order_by(EventModel.timestamp.desc())
 
         if topic:
             stmt_count = stmt_count.where(EventModel.topic == topic)
             stmt_data = stmt_data.where(EventModel.topic == topic)
 
         total = session.scalar(stmt_count) or 0
-        records = session.scalars(stmt_data.limit(limit).offset(offset)).all()
-        return total, records
+        rows = session.execute(stmt_data.limit(limit).offset(offset)).mappings().all()
+        return total, [dict(r) for r in rows]
 
     total, records = await db.run_in_session(_query, read_only=True)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "data": [EventRecord.model_validate(r) for r in records],
+        "data": records,
     }
 
 
@@ -333,22 +408,39 @@ async def get_batteries_history(
             if order == "asc"
             else BatteryHistoryModel.timestamp.desc()
         )
-        stmt_data = select(BatteryHistoryModel).order_by(order_clause)
+        stmt_data = select(
+            BatteryHistoryModel.id,
+            BatteryHistoryModel.timestamp,
+            BatteryHistoryModel.battery_id,
+            BatteryHistoryModel.provider,
+            BatteryHistoryModel.soc_percent,
+            BatteryHistoryModel.voltage_v,
+            BatteryHistoryModel.current_a,
+            BatteryHistoryModel.power_w,
+            BatteryHistoryModel.remaining_ah,
+            BatteryHistoryModel.temperature_c,
+            BatteryHistoryModel.cell_min_mv,
+            BatteryHistoryModel.cell_max_mv,
+            BatteryHistoryModel.cell_delta_mv,
+            BatteryHistoryModel.charge_state,
+            BatteryHistoryModel.has_fault,
+            BatteryHistoryModel.protection_mask,
+        ).order_by(order_clause)
 
         if battery_id:
             stmt_count = stmt_count.where(BatteryHistoryModel.battery_id == battery_id)
             stmt_data = stmt_data.where(BatteryHistoryModel.battery_id == battery_id)
 
         total = session.scalar(stmt_count) or 0
-        records = session.scalars(stmt_data.limit(limit).offset(offset)).all()
-        return total, records
+        rows = session.execute(stmt_data.limit(limit).offset(offset)).mappings().all()
+        return total, [dict(r) for r in rows]
 
     total, records = await db.run_in_session(_query, read_only=True)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "data": [BatteryHistoryRecord.model_validate(r) for r in records],
+        "data": records,
     }
 
 

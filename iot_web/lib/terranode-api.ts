@@ -14,6 +14,7 @@ import {
   PaginatedNodesSchema,
   PaginatedEventsSchema,
   PaginatedSchedulesHistorySchema,
+  HistorySummarySchema,
   ScheduleStateSchema,
   RuleStateSchema,
   TriggerResponseSchema,
@@ -45,6 +46,7 @@ import {
   type PaginatedEvents,
   type ScheduleHistoryRecord,
   type PaginatedSchedulesHistory,
+  type HistorySummary,
   type ScheduleState,
   type RuleState,
   type TriggerResponse,
@@ -95,6 +97,7 @@ export type {
   PaginatedEvents,
   ScheduleHistoryRecord,
   PaginatedSchedulesHistory,
+  HistorySummary,
   ScheduleState,
   RuleState,
   TriggerResponse,
@@ -202,15 +205,20 @@ export const toggleRule = (ruleId: string) =>
 
 /* History API Fetchers */
 
+export const fetchHistorySummary = (signal?: AbortSignal) =>
+  apiFetch<HistorySummary>('/history/summary', HistorySummarySchema, { signal })
+
 export const fetchMeasurementsHistory = (
   deviceId?: string,
   limit = 50,
   offset = 0,
   signal?: AbortSignal,
-  order = 'desc'
+  order = 'desc',
+  hours?: number
 ) => {
   const params = new URLSearchParams()
   if (deviceId) params.append('device_id', deviceId)
+  if (hours !== undefined) params.append('hours', String(hours))
   params.append('limit', String(limit))
   params.append('offset', String(offset))
   params.append('order', order)

@@ -204,6 +204,16 @@ export const PaginatedSchedulesHistorySchema = z.object({
 })
 export type PaginatedSchedulesHistory = z.infer<typeof PaginatedSchedulesHistorySchema>
 
+export const HistorySummarySchema = z.object({
+  measurements: z.number(),
+  batteries: z.number(),
+  actuators: z.number(),
+  nodes: z.number(),
+  schedules: z.number(),
+  events: z.number(),
+})
+export type HistorySummary = z.infer<typeof HistorySummarySchema>
+
 /* Active Schedule Schemas */
 
 export const ScheduleStateSchema = z.object({

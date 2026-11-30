@@ -29,7 +29,23 @@ class StorageManager:
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
         self._writer_task: Optional[asyncio.Task] = None
         self._retention_task: Optional[asyncio.Task] = None
+        self._dropped_items: int = 0
+        self._last_drop_log_ts: float = 0.0
         self._logger = get_logger("StorageManager")
+
+    def _enqueue(self, item: Any) -> None:
+        """Non-blocking enqueue so slow DB writes never stall EventBus publishers."""
+        try:
+            self._queue.put_nowait(item)
+        except asyncio.QueueFull:
+            self._dropped_items += 1
+            now = time.monotonic()
+            if now - self._last_drop_log_ts >= 30.0:
+                self._last_drop_log_ts = now
+                self._logger.warning(
+                    f"StorageManager write queue is full (maxsize={self._queue.maxsize}); "
+                    f"dropped {self._dropped_items} item(s) to protect EventBus responsiveness."
+                )
 
     def start(self) -> None:
         """Subscribe to event bus topics and launch batch write worker."""
@@ -106,7 +122,7 @@ class StorageManager:
                 unit=unit,
                 status=status,
             )
-            await self._queue.put(measurement)
+            self._enqueue(measurement)
 
     async def _on_command_executed(self, event: Event) -> None:
         """Queue actuator state change for batch storage in actuator_history table."""
@@ -123,10 +139,7 @@ class StorageManager:
             source=str(source),
             user_id=str(user_id),
         )
-        try:
-            self._queue.put_nowait(act_history)
-        except asyncio.QueueFull:
-            pass
+        self._enqueue(act_history)
 
     async def _on_override_event(self, event: Event) -> None:
         """Queue override state changes (set, restored, expired) for batch storage in actuator_history."""
@@ -143,10 +156,7 @@ class StorageManager:
             source=str(source),
             user_id=str(user_id),
         )
-        try:
-            self._queue.put_nowait(act_history)
-        except asyncio.QueueFull:
-            pass
+        self._enqueue(act_history)
 
     async def _on_node_status_changed(self, event: Event) -> None:
         """Queue node connection event for batch storage in node_history table."""
@@ -169,7 +179,7 @@ class StorageManager:
             driver=driver,
             event=str(status_val),
         )
-        await self._queue.put(node_hist)
+        self._enqueue(node_hist)
 
     async def _on_schedule_event(self, event: Event) -> None:
         """Queue schedule execution event for batch storage in schedule_history table."""
@@ -190,7 +200,7 @@ class StorageManager:
             duration=float(duration) if duration is not None else None,
             status=str(status_str),
         )
-        await self._queue.put(sched_hist)
+        self._enqueue(sched_hist)
 
     async def _on_battery_updated(self, event: Event) -> None:
         """Queue rich battery telemetry snapshot for batch storage in battery_history table."""
@@ -217,10 +227,7 @@ class StorageManager:
             has_fault=1 if telemetry.get("has_fault") else 0,
             protection_mask=int(telemetry.get("protection_mask", 0) or 0),
         )
-        try:
-            self._queue.put_nowait(bat_hist)
-        except asyncio.QueueFull:
-            pass
+        self._enqueue(bat_hist)
 
     async def _on_any_event(self, event: Event) -> None:
         """Queue event for batch storage in events table (skipping structured dedicated topics)."""
@@ -241,7 +248,7 @@ class StorageManager:
             sender=event.sender,
             payload=payload_str,
         )
-        await self._queue.put(evt)
+        self._enqueue(evt)
 
     async def _writer_loop(self) -> None:
         """Background worker loop that processes queued database models in batches."""

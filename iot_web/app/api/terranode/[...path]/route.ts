@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-const baseUrl = process.env.TERRANODE_API_URL || 'http://localhost:8000'
+const baseUrl = process.env.TERRANODE_API_URL || 'http://127.0.0.1:8000'
 const apiKey = process.env.TERRANODE_API_KEY || ''
 const allowedMethods = new Set(['GET', 'POST', 'DELETE', 'PUT', 'PATCH', 'OPTIONS'])
 
@@ -55,7 +55,19 @@ async function forward(request: NextRequest, pathParts: string[]) {
   const timeoutMs = isFirmwareBuild ? 120000 : isConfigReload ? 60000 : 30000
 
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+
+  // Propagate browser request cancellation to upstream backend fetch
+  const onClientAbort = () => controller.abort()
+  if (request.signal.aborted) {
+    controller.abort()
+  } else {
+    request.signal.addEventListener('abort', onClientAbort, { once: true })
+  }
 
   try {
     const isProduction = process.env.NODE_ENV === 'production'
@@ -94,8 +106,6 @@ async function forward(request: NextRequest, pathParts: string[]) {
       signal: controller.signal,
     })
 
-    clearTimeout(timeoutId)
-
     const contentType = response.headers.get('content-type') || ''
 
     // Si es un archivo binario o zip descargable, pasar el stream con sus cabeceras
@@ -120,8 +130,10 @@ async function forward(request: NextRequest, pathParts: string[]) {
     const data = await response.json().catch(() => ({ detail: 'Respuesta con formato no válido del controlador' }))
     return NextResponse.json(data, { status: response.status })
   } catch (error: any) {
-    clearTimeout(timeoutId)
-    const isTimeout = error?.name === 'AbortError'
+    if (request.signal.aborted && !timedOut) {
+      return new NextResponse(null, { status: 499 })
+    }
+    const isTimeout = timedOut || error?.name === 'AbortError'
     return NextResponse.json(
       {
         detail: isTimeout
@@ -130,6 +142,9 @@ async function forward(request: NextRequest, pathParts: string[]) {
       },
       { status: 503 }
     )
+  } finally {
+    clearTimeout(timeoutId)
+    request.signal.removeEventListener('abort', onClientAbort)
   }
 
 }

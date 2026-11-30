@@ -1,11 +1,22 @@
 import asyncio
+from collections import deque
+import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
 
+from pymata4.private_constants import PrivateConstants
+
 from core.node_manager import NodeManager
 from nodes.base_node import NodeStatus
-from nodes.firmata_node import FirmataNode, _create_tracked_board
+from nodes.firmata_node import (
+    FirmataNode,
+    _create_tracked_board,
+    _force_close_board,
+    _safe_get_capability_report,
+    _safe_get_firmware_version,
+    _safe_reporter,
+)
 from nodes.secure_firmata_node import SecureFirmataNode
 
 
@@ -147,6 +158,97 @@ class TestFirmataNodeResilience(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ISOLATION_REBOOT_TIMEOUT_MS", ino)
         self.assertIn("ESP.restart()", ino)
         self.assertIn("Wire.setClockStretchLimit(15000)", ino)
+
+    def test_safe_reporter_exits_cleanly_on_partial_sysex_shutdown(self):
+        """Regression test: truncated Sysex frame on socket disconnect must NOT trap _reporter at 100% CPU."""
+        board = MagicMock()
+        board.run_event = threading.Event()
+        board.run_event.set()
+        board._is_running.side_effect = lambda: board.run_event.is_set()
+        board._stop_threads.side_effect = lambda: board.run_event.clear()
+        board.shutdown_flag = False
+        board.sleep_tune = 0.005
+        board.the_deque = deque([PrivateConstants.START_SYSEX, 0x7B, 0x01])  # Missing END_SYSEX
+        board.report_dispatch = {0x7B: [MagicMock(), 0]}
+        board.sock = None
+
+        t = threading.Thread(target=_safe_reporter, args=(board,), daemon=True)
+        t.start()
+        time.sleep(0.05)  # Allow reporter to consume START_SYSEX and wait mid-frame
+
+        _force_close_board(board)
+        t.join(timeout=1.0)
+        self.assertFalse(t.is_alive(), "_safe_reporter leaked as a zombie thread after partial Sysex shutdown")
+
+    def test_safe_reporter_exits_cleanly_on_partial_command_shutdown(self):
+        """Regression test: truncated multi-byte command on disconnect must NOT trap _reporter."""
+        board = MagicMock()
+        board.run_event = threading.Event()
+        board.run_event.set()
+        board._is_running.side_effect = lambda: board.run_event.is_set()
+        board._stop_threads.side_effect = lambda: board.run_event.clear()
+        board.shutdown_flag = False
+        board.sleep_tune = 0.005
+        board.the_deque = deque([0xE0, 0x05])  # Analog message expects 2 args, only 1 arrived
+        board.report_dispatch = {0xE0: [MagicMock(), 2]}
+        board.sock = None
+
+        t = threading.Thread(target=_safe_reporter, args=(board,), daemon=True)
+        t.start()
+        time.sleep(0.05)
+
+        _force_close_board(board)
+        t.join(timeout=1.0)
+        self.assertFalse(t.is_alive(), "_safe_reporter leaked as a zombie thread after partial command shutdown")
+
+    def test_safe_reporter_dispatches_valid_sysex_and_drains_unknown_sysex(self):
+        """Verify valid frames still dispatch cleanly even after an unknown Sysex command."""
+        received = []
+        done = threading.Event()
+
+        def _on_pong(data):
+            received.append(list(data))
+            done.set()
+
+        board = MagicMock()
+        board.run_event = threading.Event()
+        board.run_event.set()
+        board._is_running.side_effect = lambda: board.run_event.is_set()
+        board._stop_threads.side_effect = lambda: board.run_event.clear()
+        board.shutdown_flag = False
+        board.sleep_tune = 0.005
+        board.the_deque = deque([
+            # Unknown Sysex command 0x6E should be drained cleanly up to END_SYSEX
+            PrivateConstants.START_SYSEX, 0x6E, 0x01, 0x02, PrivateConstants.END_SYSEX,
+            # Followed immediately by a valid Sysex PONG (0x7B)
+            PrivateConstants.START_SYSEX, 0x7B, 0x01, PrivateConstants.END_SYSEX,
+        ])
+        board.report_dispatch = {0x7B: [_on_pong, 0]}
+        board.sock = None
+
+        t = threading.Thread(target=_safe_reporter, args=(board,), daemon=True)
+        t.start()
+        self.assertTrue(done.wait(timeout=1.0), "Valid Sysex frame was not dispatched after unknown Sysex")
+        self.assertEqual(received, [[1]])
+
+        _force_close_board(board)
+        t.join(timeout=1.0)
+        self.assertFalse(t.is_alive())
+
+    def test_safe_query_methods_abort_immediately_on_shutdown(self):
+        """Verify patched Pymata4 query loops abort promptly on shutdown_flag instead of hanging."""
+        board = MagicMock()
+        board.shutdown_flag = True
+        board.sleep_tune = 0.005
+        board.query_reply_data = {
+            PrivateConstants.REPORT_FIRMWARE: "",
+            PrivateConstants.CAPABILITY_RESPONSE: None,
+        }
+
+        t0 = time.monotonic()
+        self.assertIsNone(_safe_get_firmware_version(board))
+        self.assertIsNone(_safe_get_capability_report(board))
+        self.assertLess(time.monotonic() - t0, 0.5)
 
 
 if __name__ == "__main__":

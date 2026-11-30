@@ -42,14 +42,26 @@ export function useTerraNode(pollIntervalMs = 2000) {
   const [busyId, setBusyId] = useState('')
 
   const activeAbortController = useRef<AbortController | null>(null)
+  const inFlightRef = useRef(false)
+  const toastTimerRef = useRef<number | null>(null)
 
   const notify = useCallback((message: string) => {
     setToast(message)
-    const timer = setTimeout(() => setToast(''), 3200)
-    return () => clearTimeout(timer)
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast('')
+      toastTimerRef.current = null
+    }, 3200)
   }, [])
 
   const refresh = useCallback(async (isManual = false) => {
+    // Avoid overlapping background poll cycles that abort in-flight requests
+    if (!isManual && inFlightRef.current) {
+      return
+    }
+
     if (isManual) setIsRefreshing(true)
 
     if (activeAbortController.current) {
@@ -58,6 +70,7 @@ export function useTerraNode(pollIntervalMs = 2000) {
 
     const abortController = new AbortController()
     activeAbortController.current = abortController
+    inFlightRef.current = true
 
     try {
       const [h, n, d, o, s, r, b] = await Promise.all([
@@ -70,6 +83,10 @@ export function useTerraNode(pollIntervalMs = 2000) {
         fetchBatteries(abortController.signal).catch(() => []),
       ])
 
+      if (activeAbortController.current !== abortController || abortController.signal.aborted) {
+        return
+      }
+
       setHealth(h)
       setNodes(n)
       setDevices(d)
@@ -79,12 +96,16 @@ export function useTerraNode(pollIntervalMs = 2000) {
       setBatteries(Array.isArray(b) ? b : [])
       setError('')
     } catch (e: any) {
-      if (e?.name !== 'AbortError') {
-        setError(e instanceof Error ? e.message : 'No se pudo comunicar con el controlador TerraNode')
+      if (activeAbortController.current !== abortController || abortController.signal.aborted || e?.name === 'AbortError') {
+        return
       }
+      setError(e instanceof Error ? e.message : 'No se pudo comunicar con el controlador TerraNode')
     } finally {
-      setLoading(false)
-      if (isManual) setIsRefreshing(false)
+      if (activeAbortController.current === abortController) {
+        inFlightRef.current = false
+        setLoading(false)
+        setIsRefreshing(false)
+      }
     }
   }, [])
 
@@ -128,6 +149,9 @@ export function useTerraNode(pollIntervalMs = 2000) {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       if (activeAbortController.current) {
         activeAbortController.current.abort()
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current)
       }
     }
   }, [refresh, pollIntervalMs])

@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Download, TrendingUp, RefreshCw, Activity } from 'lucide-react'
+import { AlertTriangle, Download, TrendingUp, RefreshCw, Activity } from 'lucide-react'
 import {
   fetchDevices,
   fetchMeasurementsHistory,
@@ -17,52 +17,69 @@ export function TelemetryChart() {
 
   const [measurements, setMeasurements] = useState<MeasurementRecord[]>([])
   const [loading, setLoading] = useState<boolean>(true)
+  const [error, setError] = useState<string>('')
   const [hasCheckedInit, setHasCheckedInit] = useState<boolean>(false)
 
   const abortRef = useRef<AbortController | null>(null)
 
-  // 1. Independent Discovery of Sensor Devices
-  const discoverSensors = useCallback(async () => {
-    try {
-      const [devs, recentMeas] = await Promise.all([
-        fetchDevices().catch(() => [] as Device[]),
-        fetchMeasurementsHistory(undefined, 100, 0).catch(() => ({ data: [] })),
-      ])
-
-      const sensorSet = new Set<string>()
-
-      // Prioritize sensors that already have active measurements in database
-      if (Array.isArray(recentMeas?.data)) {
-        recentMeas.data.forEach((m) => {
-          if (m.device_id) sensorSet.add(m.device_id)
-        })
-      }
-
-      // Add remaining registered sensor devices
-      devs.forEach((d) => {
-        if (isSensor(d)) {
-          sensorSet.add(d.id)
-        }
-      })
-
-      const list = Array.from(sensorSet)
-      setSensorDevices(list)
-
-      if (list.length > 0 && !selectedDevice) {
-        setSelectedDevice(list[0])
-      }
-    } catch {
-      // Handle discovery failure gracefully
-    } finally {
-      setHasCheckedInit(true)
-    }
-  }, [selectedDevice])
-
+  // 1. One-time discovery of sensor devices (must NOT re-run when selectedDevice changes)
   useEffect(() => {
-    discoverSensors()
-  }, [discoverSensors])
+    const controller = new AbortController()
+    let active = true
 
-  // 2. Independent API Fetch for the Selected Sensor & Time Range
+    const discoverSensors = async () => {
+      try {
+        const [devs, recentMeas] = await Promise.all([
+          fetchDevices(controller.signal).catch(() => [] as Device[]),
+          fetchMeasurementsHistory(undefined, 100, 0, controller.signal).catch(() => ({ data: [] })),
+        ])
+
+        if (!active || controller.signal.aborted) return
+
+        const sensorSet = new Set<string>()
+
+        // Prioritize sensors that already have active measurements in database
+        if (Array.isArray(recentMeas?.data)) {
+          recentMeas.data.forEach((m) => {
+            if (m.device_id) sensorSet.add(m.device_id)
+          })
+        }
+
+        // Add remaining registered sensor devices
+        devs.forEach((d) => {
+          if (isSensor(d)) {
+            sensorSet.add(d.id)
+          }
+        })
+
+        const list = Array.from(sensorSet)
+        setSensorDevices(list)
+
+        if (list.length > 0) {
+          setSelectedDevice((prev) => prev || list[0])
+        } else {
+          setLoading(false)
+        }
+      } catch {
+        if (active && !controller.signal.aborted) {
+          setLoading(false)
+        }
+      } finally {
+        if (active && !controller.signal.aborted) {
+          setHasCheckedInit(true)
+        }
+      }
+    }
+
+    discoverSensors()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [])
+
+  // 2. Independent API Fetch for the Selected Sensor
   const loadSensorData = useCallback(async () => {
     if (!selectedDevice) {
       setLoading(false)
@@ -76,6 +93,7 @@ export function TelemetryChart() {
     abortRef.current = controller
 
     setLoading(true)
+    setError('')
 
     try {
       // Dedicated API request for up to 500 measurements of this specific sensor
@@ -87,20 +105,35 @@ export function TelemetryChart() {
         'desc'
       )
 
+      if (abortRef.current !== controller || controller.signal.aborted) return
+
       const records = Array.isArray(res?.data) ? res.data : []
       setMeasurements(records)
     } catch (e: any) {
-      if (e?.name !== 'AbortError') {
-        setMeasurements([])
+      if (abortRef.current !== controller || controller.signal.aborted || e?.name === 'AbortError') {
+        return
       }
+      setMeasurements([])
+      setError(
+        e instanceof Error
+          ? e.message
+          : `No se pudo cargar la telemetría de ${selectedDevice}`
+      )
     } finally {
-      setLoading(false)
+      if (abortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }, [selectedDevice])
 
   useEffect(() => {
     if (selectedDevice) {
       loadSensorData()
+    }
+    return () => {
+      if (abortRef.current) {
+        abortRef.current.abort()
+      }
     }
   }, [selectedDevice, loadSensorData])
 
@@ -227,11 +260,11 @@ export function TelemetryChart() {
 
         {/* Filter Controls (Direct API Requests) */}
         <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-          {/* Sensor Selector (Strictly Sensor Devices) */}
+          {/* Sensor Selector (Strictly Sensor Devices) — never locked during loading since requests abort cleanly */}
           <select
             value={selectedDevice}
             onChange={(e) => setSelectedDevice(e.target.value)}
-            disabled={loading || sensorDevices.length === 0}
+            disabled={sensorDevices.length === 0}
             className="bg-[#050e12] border border-[var(--border)] text-[var(--foreground)] rounded px-3 py-1.5 focus:outline-none focus:border-[var(--primary)] transition-colors cursor-pointer disabled:opacity-50"
           >
             {sensorDevices.map((dev) => (
@@ -245,7 +278,6 @@ export function TelemetryChart() {
           <select
             value={timeRangeHours}
             onChange={(e) => setTimeRangeHours(Number(e.target.value))}
-            disabled={loading}
             className="bg-[#050e12] border border-[var(--border)] text-[var(--foreground)] rounded px-3 py-1.5 focus:outline-none focus:border-[var(--primary)] transition-colors cursor-pointer disabled:opacity-50"
           >
             <option value={1}>Última 1h</option>
@@ -315,6 +347,18 @@ export function TelemetryChart() {
           <div className="flex flex-col items-center justify-center py-12 text-center text-[var(--muted-foreground)] font-mono text-xs">
             <RefreshCw size={24} className="mb-2 animate-spin opacity-50 text-[var(--primary)]" />
             <p>Consultando API para telemetría de <span className="text-[var(--foreground)]">{selectedDevice}</span>...</p>
+          </div>
+        ) : error ? (
+          <div className="flex flex-col items-center justify-center py-10 text-center font-mono text-xs gap-2 text-destructive">
+            <AlertTriangle size={22} className="opacity-80" />
+            <p>Error consultando telemetría de <span className="text-[var(--foreground)]">{selectedDevice}</span>: {error}</p>
+            <button
+              type="button"
+              onClick={loadSensorData}
+              className="quiet-button px-3 py-1.5 text-[11px] mt-1"
+            >
+              <RefreshCw size={12} /> Reintentar
+            </button>
           </div>
         ) : filteredData.length >= 2 ? (
           <svg viewBox="0 0 800 180" className="w-full h-48 overflow-visible select-none">

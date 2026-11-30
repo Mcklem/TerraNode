@@ -54,19 +54,26 @@ class SecureFirmataNode(FirmataNode):
 
         self._logger.info(f"Authenticating SecureNode '{self.id}' using unique key...")
 
-        # Wrap underlying socket with TLS/SSL if enabled
+        # Wrap underlying socket with TLS/SSL if enabled (offloaded from event loop)
         if self.use_tls and hasattr(self._board, "sock") and self._board.sock:
             try:
                 sock = self._board.sock
-                orig_timeout = sock.gettimeout()
-                sock.settimeout(3.0)
+                loop = asyncio.get_running_loop()
 
-                ssl_ctx = ssl.create_default_context()
-                ssl_ctx.check_hostname = False
-                ssl_ctx.verify_mode = ssl.CERT_NONE
+                def _wrap_tls():
+                    orig_timeout = sock.gettimeout()
+                    sock.settimeout(3.0)
+                    ssl_ctx = ssl.create_default_context()
+                    ssl_ctx.check_hostname = False
+                    ssl_ctx.verify_mode = ssl.CERT_NONE
+                    wrapped = ssl_ctx.wrap_socket(sock, server_hostname=self.host)
+                    wrapped.settimeout(orig_timeout)
+                    return wrapped
 
-                self._board.sock = ssl_ctx.wrap_socket(sock, server_hostname=self.host)
-                self._board.sock.settimeout(orig_timeout)
+                self._board.sock = await asyncio.wait_for(
+                    loop.run_in_executor(None, _wrap_tls),
+                    timeout=5.0,
+                )
                 self._logger.info(f"TLS tunnel established for SecureNode '{self.id}'.")
             except Exception as se:
                 err_msg = f"TLS_ERROR: Handshake failed/timed out for SecureNode '{self.id}': {se}"
@@ -127,9 +134,12 @@ class SecureFirmataNode(FirmataNode):
             if hasattr(self._board, "report_dispatch"):
                 self._board.report_dispatch[SYSEX_AUTH_RESPONSE] = [_auth_response_cb, 0]
             
-            # Send SYSEX_AUTH_REQUEST (0x7E)
+            # Send SYSEX_AUTH_REQUEST (0x7E) off the event loop so socket stalls cannot freeze FastAPI
             if hasattr(self._board, "_send_sysex"):
-                self._board._send_sysex(SYSEX_AUTH_REQUEST, payload)
+                await asyncio.wait_for(
+                    loop.run_in_executor(None, self._board._send_sysex, SYSEX_AUTH_REQUEST, payload),
+                    timeout=3.0,
+                )
 
             await asyncio.wait_for(event.wait(), timeout=3.0)
             return auth_result

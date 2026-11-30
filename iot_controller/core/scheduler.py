@@ -62,6 +62,7 @@ class Scheduler:
 
         # Initial delay staggering
         await asyncio.sleep(0.1)
+        last_published_status: Optional[str] = None
 
         while self._running:
             loop_start = time.time()
@@ -82,19 +83,29 @@ class Scheduler:
                     extra_str = f" ({', '.join(extra_parts)})" if extra_parts else ""
                     dev_logger.info(f"Measurement: {val} {unit}{extra_str}".strip())
 
-                # Publish measurement event if read succeeded
+                # Publish measurement event if read succeeded; only emit device.status_changed on
+                # actual status transitions to avoid flooding EventBus/SQLite during persistent sensor errors.
                 if status == "OK" and val is not None:
+                    if last_published_status is not None and last_published_status != "OK":
+                        await self.event_bus.publish(
+                            topic="device.status_changed",
+                            sender=sensor.id,
+                            payload=state,
+                        )
+                    last_published_status = "OK"
                     await self.event_bus.publish(
                         topic="device.value_changed",
                         sender=sensor.id,
                         payload=state,
                     )
                 else:
-                    await self.event_bus.publish(
-                        topic="device.status_changed",
-                        sender=sensor.id,
-                        payload=state,
-                    )
+                    if status != last_published_status:
+                        last_published_status = status
+                        await self.event_bus.publish(
+                            topic="device.status_changed",
+                            sender=sensor.id,
+                            payload=state,
+                        )
 
             except asyncio.CancelledError:
                 break

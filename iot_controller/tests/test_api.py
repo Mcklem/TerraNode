@@ -277,6 +277,22 @@ class TestFastAPIWebService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data_e["total"], 1)
         self.assertEqual(data_e["data"][0]["sender"], "RuleEngine")
 
+        # 6. Test consolidated /api/v1/history/summary endpoint
+        resp_sum = self.client.get("/api/v1/history/summary")
+        self.assertEqual(resp_sum.status_code, 200)
+        summary = resp_sum.json()
+        self.assertEqual(summary["measurements"], 3)
+        self.assertEqual(summary["actuators"], 1)
+        self.assertEqual(summary["nodes"], 1)
+        self.assertEqual(summary["schedules"], 1)
+        self.assertEqual(summary["events"], 1)
+        self.assertEqual(summary["batteries"], 0)
+
+        # 7. Test optional hours filter on /api/v1/history/measurements
+        resp_hours = self.client.get("/api/v1/history/measurements?device_id=soil_01&hours=1")
+        self.assertEqual(resp_hours.status_code, 200)
+        self.assertEqual(resp_hours.json()["total"], 0)  # Seeded timestamps 100/200 are far older than 1h
+
     async def test_api_key_authentication_enforcement(self):
         """Test API Key authentication middleware under production vs development mode."""
         from core.settings import settings

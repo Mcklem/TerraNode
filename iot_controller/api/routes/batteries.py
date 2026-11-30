@@ -173,7 +173,24 @@ async def get_battery_history(
             else BatteryHistoryModel.timestamp.desc()
         )
         stmt_data = (
-            select(BatteryHistoryModel)
+            select(
+                BatteryHistoryModel.id,
+                BatteryHistoryModel.timestamp,
+                BatteryHistoryModel.battery_id,
+                BatteryHistoryModel.provider,
+                BatteryHistoryModel.soc_percent,
+                BatteryHistoryModel.voltage_v,
+                BatteryHistoryModel.current_a,
+                BatteryHistoryModel.power_w,
+                BatteryHistoryModel.remaining_ah,
+                BatteryHistoryModel.temperature_c,
+                BatteryHistoryModel.cell_min_mv,
+                BatteryHistoryModel.cell_max_mv,
+                BatteryHistoryModel.cell_delta_mv,
+                BatteryHistoryModel.charge_state,
+                BatteryHistoryModel.has_fault,
+                BatteryHistoryModel.protection_mask,
+            )
             .where(BatteryHistoryModel.battery_id == battery_id)
             .order_by(order_clause)
         )
@@ -182,15 +199,15 @@ async def get_battery_history(
             stmt_data = stmt_data.where(BatteryHistoryModel.timestamp >= cutoff)
 
         total = session.scalar(stmt_count) or 0
-        records = session.scalars(stmt_data.limit(limit).offset(offset)).all()
-        return total, records
+        rows = session.execute(stmt_data.limit(limit).offset(offset)).mappings().all()
+        return total, [dict(r) for r in rows]
 
     total, records = await db.run_in_session(_query, read_only=True)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "data": [BatteryHistoryPoint.model_validate(r) for r in records],
+        "data": records,
     }
 
 
