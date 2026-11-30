@@ -109,7 +109,7 @@ Al pulsar **Generar Binario (.bin)** en Firmware Studio:
 4. Configura Wi-Fi, IP estática o DHCP, `NODE_AUTH_KEY`, hostname y puerto, y pulsa **Generar Binario (.bin)**.
 5. Conecta el NodeMCU por USB (asegúrate de tener el driver CP2102 o CH340 instalado en tu sistema operativo y ningún Monitor Serie abierto en ese puerto).
 6. En la pestaña **Grabación Directa en Placa (Web Serial)**, pulsa **Conectar y Grabar Firmware Real** y selecciona el puerto COM/ttyUSB.
-   - `esptool-js` sincronizará automáticamente el bootloader ROM mediante DTR/RTS, borrará los sectores necesarios, escribirá la imagen comprimida en `0x00000` mostrando el progreso real y reiniciará la placa (`hard_reset`).
+   - `esptool-js` sincronizará automáticamente el bootloader ROM mediante DTR/RTS, borrará los sectores necesarios, escribirá la imagen comprimida en `0x00000` mostrando el progreso real y enviará un pulso atómico de reinicio hardware (`DTR=0, RTS=1→0` vía Web Serial `port.setSignals`) para arrancar directamente el nuevo firmware sin necesidad de pulsar el botón físico `RST`.
    - *(Opcional)* Activa **Borrado completo de flash (`eraseAll`)** si quieres limpiar configuraciones Wi-Fi antiguas guardadas por sketches anteriores.
 
 ### Métodos alternativos para obtener binarios base (sin `git pull`)

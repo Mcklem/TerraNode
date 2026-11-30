@@ -52,6 +52,24 @@ function validateEsp8266Image(bytes: Uint8Array): string | null {
   return null
 }
 
+/**
+ * Performs a real atomic hardware reset pulse on NodeMCU / ESP8266 boards (CH340 & CP2102).
+ *
+ * esptool-js v0.5's built-in HardReset.reset() only sends setRTS(false) without first pulsing
+ * RTS=true, and Transport.setSignals() leaves its cached `_DTR_state = true` after ClassicReset,
+ * causing setRTS(false) to re-assert DTR=true (GPIO0=LOW). Sending DTR & RTS atomically via
+ * Web Serial guarantees RST pulses LOW->HIGH while GPIO0 stays HIGH so the new firmware boots.
+ */
+async function hardResetEsp8266(serialPort: any): Promise<void> {
+  const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  await serialPort.setSignals({ dataTerminalReady: false, requestToSend: false })
+  await delay(50)
+  await serialPort.setSignals({ dataTerminalReady: false, requestToSend: true })
+  await delay(150)
+  await serialPort.setSignals({ dataTerminalReady: false, requestToSend: false })
+  await delay(100)
+}
+
 export function WebSerialFlasher({ build, onBackToBuild }: WebSerialFlasherProps) {
   const [isSupported, setIsSupported] = useState(true)
   const [port, setPort] = useState<any>(null)
@@ -229,11 +247,11 @@ export function WebSerialFlasher({ build, onBackToBuild }: WebSerialFlasherProps
 
       setProgress(100)
       appendLog('Escritura y verificación en memoria flash completadas (100%).')
-      appendLog('Ejecutando hard reset del microcontrolador para arrancar el nuevo firmware...')
-      await esploader.after('hard_reset')
+      appendLog('Ejecutando pulso hardware RST (DTR=0, RTS=1→0) para arrancar el nuevo firmware...')
+      await hardResetEsp8266(port)
 
       setFlashSuccess(true)
-      appendLog('¡FLASHEO REAL COMPLETADO! El NodeMCU se ha reiniciado con tu nuevo firmware y configuración.')
+      appendLog('¡FLASHEO REAL COMPLETADO! Pulso de reinicio enviado; el NodeMCU arrancará tu nuevo firmware automáticamente.')
     } catch (err: any) {
       const msg = err?.message || String(err)
       setFlashError(msg)
