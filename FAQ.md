@@ -1,41 +1,88 @@
-¿Que ocurre si una regla y un scheduler entran en colision?
+# ❓ Frequently Asked Questions (FAQ) — TerraNode
 
+---
 
-    En TerraNode, tanto el motor de reglas de sensores (RuleEngine) como el programador de horarios (TimeScheduler) canalizan todas sus órdenes a través de un único mediador central: el 
-    CommandDispatcher
-    .
+## 1. What happens if an automation rule and a schedule collide?
 
-    A continuación se detalla cómo el sistema resuelve los diferentes escenarios de colisión y prevalencia:
+In TerraNode, both the sensor/battery rule engine (`RuleEngine`) and the calendar/interval scheduler (`TimeScheduler`) route every actuator command through a single mediator: **`CommandDispatcher`**.
 
-    1. 🏆 Jerarquía General de Prioridad y Prevalencia
-    text
+### Control Priority & Precedence Hierarchy
 
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│ LEVEL 1: OPERATOR / MCP MANUAL OVERRIDE (MANUAL_ON / OFF / VALUE)      │
+│ Strictly overrides and blocks both RuleEngine and TimeScheduler.       │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ (Only when the device is in AUTO)
+┌───────────────────────────────────▼────────────────────────────────────┐
+│ LEVEL 2: AUTOMATION ENGINE IN AUTO MODE                                │
+│ Processes sequentially and asynchronously:                             │
+│   • RuleEngine    (Event-driven on sensor and battery telemetry)       │
+│   • TimeScheduler (Time-driven on daily times, intervals, or cron)     │
+└────────────────────────────────────────────────────────────────────────┘
+```
 
-    ┌────────────────────────────────────────────────────────────────────────┐
-    │ NIVEL 1: OVERRIDE MANUAL DE OPERADOR (LIVE_MANUAL)                     │
-    │ Bloquea y anula de forma absoluta a Reglas y Schedulers.               │
-    └───────────────────────────────────┬────────────────────────────────────┘
-                                        │ (Solo si el dispositivo está en modo AUTO)
-    ┌───────────────────────────────────▼────────────────────────────────────┐
-    │ NIVEL 2: MOTOR DE AUTOMATIZACIÓN EN MODO AUTO                          │
-    │ Procesa de forma secuencial y asíncrona:                               │
-    │   • RuleEngine    (Event-driven por lecturas de sensores)             │
-    │   • TimeScheduler (Time-driven por calendario/intervalos)              │
-    └────────────────────────────────────────────────────────────────────────┘
-    2. ⚡ Escenarios de Colisión y Comportamiento del Sistema
-    Escenario A: Coincidencia en la misma acción (ej. Regla y Scheduler envían turn_on a la vez)
-    Comportamiento: Idempotencia.
-    El primer comando en llegar a través del bucle de eventos asíncrono (asyncio) enciende el relé/actuador. El segundo comando invoca turn_on milisegundos después; al estar ya en estado ON, el actuador revalida el estado sin provocar parpadeos o conflictos físicos.
-    Escenario B: Contradicción en el mismo instante (ej. Regla envía turn_off pero el Scheduler envía turn_on)
-    Comportamiento: Prevalencia Temporal Estricta (Último comando procesado).
-    El CommandDispatcher procesa las solicitudes secuencialmente. El comando que sea despachado en el último milisegundo determinará el estado físico final del actuador.
-    Auditoría: Ambos intentos quedan registrados con su timestamp exacto en la tabla actuator_history y en schedule_history, permitiendo consultar en la API /api/v1/history exactamente qué componente actuó y en qué orden.
-    Escenario C: Interrupción durante una Duración Activa (duration)
-    Ejemplo: El TimeScheduler enciende la bomba a las 08:00 por 15 minutos (duration: 900). A las 08:05, la humedad del suelo sube demasiado y una regla de protección emite turn_off.
-    Comportamiento:
-    A las 08:05, la regla apaga la bomba para proteger el cultivo.
-    A las 08:15 (al vencer los 15 minutos de duración del scheduler), se ejecuta el stop_command: turn_off programado. Como la bomba ya estaba en OFF, la orden se completa de forma segura.
-    Escenario D: Conflicto con un Override Manual de Usuario (MANUAL_ON / MANUAL_OFF)
-    Comportamiento: Bloqueo Absoluto.
-    Si un operador fijó el actuador en modo manual desde la API REST o la interfaz web, el CommandDispatcher bloquea y rechaza de inmediato tanto a las reglas automáticas como al scheduler, emitiendo un evento command.blocked y registrando el intento en la bitácora.
+### Collision Scenarios
 
+- **Scenario A — Both send the same action** *(e.g., Rule and Scheduler both issue `turn_on`)*:  
+  **Idempotent.** The first command turns the relay/actuator ON; the second re-confirms the state cleanly with no relay chatter.
+- **Scenario B — Contradictory commands at the same instant** *(e.g., Rule issues `turn_off` while Scheduler issues `turn_on`)*:  
+  **Strict temporal precedence.** The last command processed by `CommandDispatcher` determines the final state, and both events are audited with timestamps in `actuator_history` and `schedule_history` (`/api/v1/history/*`).
+- **Scenario C — Rule interrupts an active `duration`** *(e.g., Scheduler runs a pump for 15 minutes and a protection rule turns it OFF at minute 5)*:  
+  At minute 5 the rule turns the pump OFF; at minute 15 the scheduled `stop_command: turn_off` runs safely on the already-OFF actuator.
+- **Scenario D — Conflict with a Manual Override (`MANUAL_ON` / `MANUAL_OFF` / `MANUAL_VALUE`)**:  
+  **Absolute block.** `CommandDispatcher` immediately rejects both rules and schedules and emits a `command.blocked` event.
+
+See [`docs/AUTOMATION_AND_NOTIFICATIONS.md`](docs/AUTOMATION_AND_NOTIFICATIONS.md) for full details.
+
+---
+
+## 2. Why does `python main.py --mock` start without exposing port `8000`?
+
+For safety, `ENABLE_API` defaults to `false` in code. To enable FastAPI on `http://127.0.0.1:8000`:
+- Copy `iot_controller/.env.example` to `iot_controller/.env` (which sets `ENABLE_API=true`), **or**
+- Pass the variable inline: `ENABLE_API=true python main.py --mock` (Linux/macOS) or `$env:ENABLE_API="true"; python main.py --mock` (PowerShell).
+
+---
+
+## 3. Do I need Arduino IDE or `arduino-cli` installed to use Firmware Studio?
+
+**No.** TerraNode uses a **Zero-Compiler** workflow: GitHub Actions builds and verifies universal ESP8266 `.bin` images into `iot_hardware/firmware/prebuilt/`. When you click *Generate Binary* in `/firmware-studio`, the Python backend patches the `TNCFG_MAGIC_V2!` config block in under 50 ms and flashes directly over USB from Chrome, Edge, or Brave using Web Serial (`esptool-js`).
+
+See [`docs/FIRMWARE_STUDIO.md`](docs/FIRMWARE_STUDIO.md).
+
+---
+
+## 4. Where are passwords, Telegram tokens, and node `auth_key` secrets stored?
+
+When saving through **System Manager** (`/system-manager`), `EnvSecretManager` automatically isolates sensitive values into `iot_controller/.env` and writes only `${VAR_NAME}` placeholders into `iot_controller/config/system.yaml`. The web UI enforces a *Write-Only* model so stored secrets are never sent back to the browser in plaintext.
+
+---
+
+## 5. Can I still use the Eco-Worthy mobile app while TerraNode monitors my battery?
+
+**Yes.** JBD Bluetooth modules accept only one active BLE client at a time. Set `connection_mode: "on_demand"` with `poll_interval >= 30` in your `ecoworthy_ble` battery config: TerraNode connects, reads telemetry, and immediately disconnects so the mobile app remains usable between polls.
+
+See [`docs/BATTERIES.md`](docs/BATTERIES.md).
+
+---
+
+## 6. How can I access TerraNode from another device on my LAN?
+
+By default, the backend binds only to `127.0.0.1` ([TN-BE-01](docs/SECURITY_AUDIT_LOG.md)). To expose it safely on your local network:
+1. Set `API_HOST=0.0.0.0`, `ENVIRONMENT=production`, a strong `API_SECRET_KEY`, and allowed origins in `CORS_ORIGINS` inside `iot_controller/.env`.
+2. Note that **Web Serial API** in Firmware Studio requires a secure context (`localhost` or HTTPS); accessing over plain HTTP via a LAN IP will disable browser USB flashing.
+
+---
+
+## 7. Why do 2 tests fail if I run `unittest` from inside `iot_controller/`?
+
+Firmware resilience and security tests (`test_secure_firmata_node.py` and `test_security_master_taxonomy.py`) inspect files under `iot_hardware/firmware/templates/...` relative to the **repository root**. Always run the suite from the `TerraNode` root directory:
+
+```bash
+# Linux / macOS:
+PYTHONPATH=iot_controller python -m unittest discover -s iot_controller/tests -p "test_*.py"
+
+# Windows (PowerShell):
+$env:PYTHONPATH="iot_controller"; python -m unittest discover -s iot_controller/tests -p "test_*.py"
+```

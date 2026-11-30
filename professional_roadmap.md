@@ -1,6 +1,7 @@
 # TerraNode — Hardware & Module Roadmap
 
-> Roadmap for building a hardware-agnostic IoT ecosystem focused on land, agriculture, environmental monitoring and automation.
+> Roadmap for building a hardware-agnostic IoT ecosystem focused on land, agriculture, environmental monitoring and automation.  
+> *Status synced with current codebase: November 2026 (`[x]` = implemented and operational in TerraNode). See technical documentation in [`docs/README.md`](docs/README.md).*
 
 ---
 
@@ -12,23 +13,23 @@
 
 * [ ] DS18B20 — Temperature
 * [ ] DHT22 / AM2302 — Temperature & Humidity
-* [ ] BME280 — Temperature, Humidity & Pressure
+* [ ] BME280 — Temperature, Humidity & Pressure *(BMP180 Temperature & Pressure currently implemented)*
 * [ ] SHT31 / SHT35 — High-accuracy Temperature & Humidity
-* [ ] LDR — Light level
+* [x] LDR — Light level
 * [ ] BH1750 — Digital Light Sensor
 
 ### Soil
 
-* [ ] Capacitive Soil Moisture Sensor
+* [x] Capacitive Soil Moisture Sensor
 * [ ] Resistive Soil Moisture Sensor
 * [ ] DS18B20 — Soil Temperature
 
 ### Actuators
 
-* [ ] Relay
+* [x] Relay
 * [ ] MOSFET
-* [ ] PWM outputs
-* [ ] Digital outputs
+* [x] PWM outputs *(Servo)*
+* [x] Digital outputs *(Relay / LED)*
 * [ ] Analog outputs
 
 ### Basic Utility Sensors
@@ -56,17 +57,17 @@
 * [ ] Solenoid Valves
 * [ ] DC Pumps
 * [ ] Pump Controllers
-* [ ] Relay-based irrigation
+* [x] Relay-based irrigation
 * [ ] MOSFET-based irrigation
 
 ### Automation
 
-* [ ] Soil moisture based irrigation
-* [ ] Scheduled irrigation
+* [x] Soil moisture based irrigation
+* [x] Scheduled irrigation
 * [ ] Flow-based irrigation verification
 * [ ] Tank level protection
 * [ ] Dry-run pump protection
-* [ ] Automatic irrigation rules
+* [x] Automatic irrigation rules
 
 Example:
 
@@ -105,9 +106,9 @@ Close valve
 
 ### Weather Station
 
-* [ ] Temperature monitoring
+* [x] Temperature monitoring *(BMP180)*
 * [ ] Humidity monitoring
-* [ ] Atmospheric pressure
+* [x] Atmospheric pressure *(BMP180)*
 * [ ] Rainfall accumulation
 * [ ] Wind speed
 * [ ] Wind direction
@@ -157,9 +158,9 @@ Close valve
 
 ### Short Range
 
-* [ ] Wi-Fi
+* [x] Wi-Fi
 * [ ] Bluetooth
-* [ ] BLE
+* [x] BLE *(Read-only BMS monitoring: Eco-Worthy / JBD)*
 * [ ] ESP-NOW
 
 ### Long Range
@@ -184,10 +185,10 @@ Close valve
 * [ ] Node discovery
 * [ ] Node registration
 * [ ] Node identification
-* [ ] Connection monitoring
+* [x] Connection monitoring *(HealthMonitor + Heartbeat)*
 * [ ] Signal strength monitoring
 * [ ] Offline operation
-* [ ] Automatic reconnection
+* [x] Automatic reconnection
 * [ ] Message acknowledgements
 
 ---
@@ -200,17 +201,17 @@ Close valve
 
 * [ ] INA219
 * [ ] INA226
-* [ ] Voltage monitoring
-* [ ] Current monitoring
-* [ ] Power consumption
-* [ ] Battery voltage
-* [ ] Battery state estimation
+* [x] Voltage monitoring *(BMS Telemetry)*
+* [x] Current monitoring *(BMS Telemetry)*
+* [x] Power consumption *(BMS Telemetry)*
+* [x] Battery voltage *(Pack & per-cell mV)*
+* [x] Battery state estimation *(SOC / SOH / estimated remaining hours)*
 
 ### Autonomous Power
 
 * [ ] Solar panels
-* [ ] Battery systems
-* [ ] LiFePO₄ support
+* [x] Battery systems *(Multi-provider read-only BMS: BLE, HTTP/JSON, Mock)*
+* [x] LiFePO₄ support *(Eco-Worthy / JBD 4S–16S)*
 * [ ] DC/DC converters
 * [ ] Solar charge controllers
 
@@ -286,11 +287,11 @@ Critical mode
 ### Interfaces
 
 * [ ] UART
-* [ ] I²C
+* [x] I²C
 * [ ] SPI
-* [ ] GPIO
-* [ ] ADC
-* [ ] PWM
+* [x] GPIO
+* [x] ADC
+* [x] PWM
 * [ ] RS-232
 * [ ] RS-485
 
@@ -299,8 +300,8 @@ Critical mode
 * [ ] Modbus RTU
 * [ ] Modbus TCP
 * [ ] MQTT
-* [ ] HTTP/REST
-* [ ] WebSocket
+* [x] HTTP/REST
+* [ ] WebSocket *(SSE `/api/v1/events/stream` implemented)*
 
 ### Industrial Signals
 
@@ -327,16 +328,16 @@ Critical mode
 ### Microcontrollers
 
 * [ ] Arduino
-* [ ] ESP8266
+* [x] ESP8266
 * [ ] ESP32
-* [ ] NodeMCU
+* [x] NodeMCU
 * [ ] ESP32 variants
 * [ ] Future MCU platforms
 
 ### Edge Computing
 
-* [ ] Raspberry Pi
-* [ ] Linux-based gateways
+* [x] Raspberry Pi
+* [x] Linux-based gateways
 * [ ] Industrial gateways
 
 ### Hardware Abstraction
@@ -376,12 +377,12 @@ Wi-Fi
 
 ### Automation Engine
 
-* [ ] Threshold rules
-* [ ] Time-based rules
+* [x] Threshold rules *(with hysteresis deadband)*
+* [x] Time-based rules *(daily time, interval, cron)*
 * [ ] Sensor combinations
-* [ ] Conditional actions
-* [ ] Event triggers
-* [ ] Scheduled actions
+* [x] Conditional actions *(actuators + multi-channel alerts)*
+* [x] Event triggers *(async EventBus)*
+* [x] Scheduled actions *(TimeScheduler with duration timers)*
 
 Example:
 
@@ -399,7 +400,7 @@ THEN
 
 ### Advanced Features
 
-* [ ] Historical analysis
+* [x] Historical analysis *(SQLite WAL time-series, charts & paginated API)*
 * [ ] Anomaly detection
 * [ ] Predictive irrigation
 * [ ] Weather-aware irrigation

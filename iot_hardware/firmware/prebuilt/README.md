@@ -1,21 +1,21 @@
-# Binarios Universales Precompilados de TerraNode (`prebuilt/`)
+# TerraNode Prebuilt Universal Firmware Binaries (`prebuilt/`)
 
-Este directorio almacena las imágenes `.bin` universales de ESP8266 que utiliza **TerraNode Firmware Studio** para inyectar la configuración del usuario (Wi-Fi, IP estática o DHCP, `auth_key`, hostname, puerto TCP y watchdog) directamente en Python puro — con **cero dependencias de compiladores locales** (no se requiere `arduino-cli`, Arduino IDE ni PlatformIO en los equipos donde corre TerraNode).
+This directory stores the universal ESP8266 `.bin` images used by **TerraNode Firmware Studio** to inject user settings (Wi-Fi, static IP or DHCP, `auth_key`, hostname, TCP port, and watchdog) directly in pure Python — with **zero local compiler dependencies** (no `arduino-cli`, Arduino IDE, or PlatformIO required on TerraNode hosts).
 
-## Archivos gestionados automáticamente
+## Automatically Managed Files
 
-- `secure_firmata_wifi.bin` — Firmware universal `SecureStandardFirmataWiFi` v2.0.0 con el bloque embebido `TerraNodeConfigBlock` de 328 bytes (`TNCFG_MAGIC_V2!`).
-- `standard_firmata_wifi.bin` — Firmware universal `StandardFirmataWiFi` v2.0.0 con el bloque embebido `TerraNodeConfigBlock` de 328 bytes (`TNCFG_MAGIC_V2!`).
-- `index.json` — Metadatos de compilación, versiones, offsets y hashes SHA-256.
+- `secure_firmata_wifi.bin` — Universal `SecureStandardFirmataWiFi` v2.0.0 binary with the embedded 328-byte `TerraNodeConfigBlock` (`TNCFG_MAGIC_V2!`).
+- `standard_firmata_wifi.bin` — Universal `StandardFirmataWiFi` v2.0.0 binary with the embedded 328-byte `TerraNodeConfigBlock` (`TNCFG_MAGIC_V2!`).
+- `index.json` — Build metadata, versions, binary offsets, and SHA-256 checksums.
 
-## Flujo automático (GitHub Actions gratuito)
+## Automated Workflow (Free GitHub Actions)
 
-Estos archivos se generan y se guardan **automáticamente** mediante el workflow [`.github/workflows/build-firmware.yml`](../../../.github/workflows/build-firmware.yml):
+These artifacts are built and committed **automatically** by [`.github/workflows/build-firmware.yml`](../../../.github/workflows/build-firmware.yml):
 
-1. Al hacer **`git push`** con cambios en `iot_hardware/firmware/templates/**`, `scripts/build_prebuilt_firmware.py` o el propio workflow:
-   - GitHub Actions compila los `.bin` en un runner gratuito `ubuntu-latest`, valida su integridad y **hace commit y push automáticamente** (`commit_to_repo` activo por defecto) de los binarios actualizados en este directorio con `[skip ci]`.
-   - En pushes a `main`/`master`, también actualiza automáticamente el GitHub Release `firmware-latest`.
-2. Solo tienes que hacer **`git pull`** en tu equipo o Raspberry Pi y Firmware Studio detectará los binarios al instante.
-3. Si necesitas forzar una recompilación manual, ve a **GitHub → Actions → `Build Prebuilt ESP8266 Firmwares` → Run workflow** (tanto `commit_to_repo` como `publish_release` vienen activados por defecto).
+1. Whenever a **`git push`** modifies `iot_hardware/firmware/templates/**`, `scripts/build_prebuilt_firmware.py`, or the workflow itself:
+   - GitHub Actions compiles the `.bin` images on a free `ubuntu-latest` runner, verifies integrity (`0xE9`, `TNCFG_MAGIC_V2!`, XOR, CRC8266, and test patch), and **automatically commits and pushes** (`commit_to_repo: true` by default) updated binaries into this directory with `[skip ci]`.
+   - On pushes to `main` / `master`, it also updates the `firmware-latest` GitHub Release.
+2. Simply run **`git pull`** on your PC or Raspberry Pi and Firmware Studio detects the ready binaries immediately.
+3. To trigger a manual rebuild, go to **GitHub → Actions → `Build Prebuilt ESP8266 Firmwares` → Run workflow** (both `commit_to_repo` and `publish_release` are enabled by default).
 
-Consulta la documentación técnica completa en [`docs/FIRMWARE_STUDIO.md`](../../../docs/FIRMWARE_STUDIO.md).
+See [`docs/FIRMWARE_STUDIO.md`](../../../docs/FIRMWARE_STUDIO.md) for the complete technical specification.

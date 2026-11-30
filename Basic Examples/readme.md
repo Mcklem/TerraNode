@@ -1,275 +1,141 @@
-# NodeMCU + Firmata WiFi — Componentes y conexiones
+# NodeMCU + Firmata WiFi — Standalone Hardware Examples & Wiring Guide
 
-Este proyecto utiliza un **NodeMCU (ESP8266)** ejecutando **StandardFirmataWiFi** para permitir que un programa Python controle y lea componentes electrónicos a través de la red WiFi.
+> **Note:** This folder contains **standalone Python scripts** using `pymata4` directly to test individual electronic components before integrating them into the full TerraNode platform. For the complete system (REST API, web dashboard, automation rules, schedules, BMS batteries, and Firmware Studio), see [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-La arquitectura general es:
+### Included Scripts
+
+| Script | Component / Purpose |
+| :--- | :--- |
+| [`hello_world.py`](hello_world.py) | Minimal TCP connection smoke test against Firmata Wi-Fi |
+| [`heartbeat.py`](heartbeat.py) | Blinks the onboard LED (GPIO2 / `D4`) to verify connectivity and round-trip latency |
+| [`relay.py`](relay.py) | Toggles a digital relay module ON/OFF |
+| [`ldr.py`](ldr.py) | Reads an analog LDR light sensor on `A0` |
+| [`capacitive_moisture_sensor.py`](capacitive_moisture_sensor.py) | Reads an analog capacitive soil moisture sensor on `A0` |
+| [`servo.py`](servo.py) | Sweeps a PWM servo motor (`0°–180°`) |
+| [`bmp180_gy-68.py`](bmp180_gy-68.py) | Reads I²C temperature, atmospheric pressure, and estimated altitude (`0x77`) |
+
+Quick dependency installation for these standalone scripts:
+
+```bash
+pip install -r requirements.txt
+```
+
+---
+
+These examples use a **NodeMCU (ESP8266)** running **StandardFirmataWiFi** so Python can read sensors and drive actuators over Wi-Fi TCP.
 
 ```text
 ┌─────────────────┐       WiFi / Firmata        ┌─────────────────┐
 │                 │ ◄─────────────────────────► │                 │
 │     Python      │                             │     NodeMCU     │
-│                 │      TCP/IP puerto 3030     │    ESP8266      │
+│                 │      TCP/IP port 3030       │    ESP8266      │
 └─────────────────┘                             └────────┬────────┘
                                                          │
                          ┌───────────────────────────────┼───────────────────────────────┐
                          │                               │                               │
-                      RELÉ                              LDR                            SERVO
+                       RELAY                            LDR                            SERVO
                                                                                          │
                                                                                       BMP180
                                                                                        (I²C)
 ```
 
-Configuración utilizada:
+Default test parameters used in the scripts:
 
 ```text
 NodeMCU IP:       192.168.1.37
-Puerto Firmata:   3030
+Firmata Port:     3030
 Firmware:         StandardFirmataWiFi
-Comunicación:     WiFi / TCP-IP
-Cliente Python:   Pymata4
+Transport:        Wi-Fi / TCP-IP
+Python Client:    Pymata4
 ```
 
 ---
 
-# 1. Módulo Relé
+## 1. Relay Module
 
-El relé permite controlar dispositivos externos desde Python.
+Allows Python to switch external high-power loads safely through an isolated relay module.
 
-## Conexiones
+### Wiring
 
 ```text
-NodeMCU                 Módulo Relé
+NodeMCU                 Relay Module
 ────────                ────────────
-
-GPIO digital ─────────► IN
+Digital GPIO ─────────► IN
 GND          ─────────► GND
 VIN / 5V*    ─────────► VCC
 ```
 
-> *La alimentación depende del módulo de relé utilizado. Muchos módulos de relé requieren 5 V.*
+> *Supply voltage depends on your relay board; many modules require 5 V.*
 
-Ejemplo de arquitectura:
-
-```text
-Python
-   │
-   │ WiFi / Firmata
-   ▼
-NodeMCU
-   │
-   │ GPIO
-   ▼
-Módulo Relé
-   │
-   ├──── COM
-   │
-   ├──── NO
-   │
-   └──── NC
-```
-
-El estado del relé puede ser:
-
-```text
-OFF → circuito abierto
-ON  → circuito cerrado
-```
-
-Aplicaciones posibles:
-
-* Bombas de agua.
-* Iluminación.
-* Electroválvulas.
-* Ventiladores.
-* Otros dispositivos mediante relé o contactor.
+Typical applications: water pumps, lighting, solenoid valves, fans, or external contactors.
 
 ---
 
-# 2. Sensor de luz LDR
+## 2. LDR Light Sensor
 
-El LDR permite medir cambios relativos en la iluminación.
-
-La resistencia del LDR:
-
-```text
-Más luz      → menor resistencia
-Menos luz   → mayor resistencia
-```
-
-Para medirlo con el NodeMCU se utiliza un divisor de tensión.
-
-## Conexión
+Measures relative ambient light levels via a voltage divider wired to `A0`:
 
 ```text
                  3.3V
                   │
                  LDR
                   │
-                  ├──────────► A0 NodeMCU
+                  ├──────────► A0 (NodeMCU)
                   │
-              Resistencia
-              (≈10 kΩ)
+              Resistor
+               (≈10 kΩ)
                   │
                  GND
 ```
 
-La conexión eléctrica es:
-
-```text
-3.3V
- │
- ├── LDR ─────┐
- │            │
- │           A0
- │            │
- │         10 kΩ
- │            │
- └────────── GND
-```
-
-Python recibe el valor analógico a través de Firmata.
-
-El valor puede utilizarse para determinar:
-
-```text
-Luz intensa
-    │
-    ▼
-Valor analógico alto/bajo*
-    │
-    ▼
-Luz media
-    │
-    ▼
-Oscuridad
-```
-
-> El sentido exacto del valor depende de cómo se haya conectado el divisor de tensión.
-
-Aplicaciones:
-
-* Detección de día/noche.
-* Control automático de iluminación.
-* Registro de exposición solar.
-* Activación de sistemas según luminosidad.
+> Lower resistance = brighter light. Whether higher analog readings represent light or darkness depends on whether the LDR is placed on the upper or lower leg of the divider.
 
 ---
 
-# 3. Servo
+## 3. Capacitive Soil Moisture Sensor
 
-Se ha probado correctamente el control de un servomotor desde Python mediante Firmata.
-
-## Conexiones
-
-```text
-Servo                    NodeMCU / Fuente externa
-─────                    ───────────────────────
-
-Rojo      ─────────────► +5V alimentación
-Marrón/
-Negro     ─────────────► GND
-Naranja/
-Amarillo  ─────────────► GPIO digital
-```
-
-Es importante compartir masa:
-
-```text
-Fuente externa GND
-        │
-        ├────────► Servo GND
-        │
-        └────────► NodeMCU GND
-```
-
-Arquitectura:
-
-```text
-Python
-   │
-   │ WiFi / Firmata
-   ▼
-NodeMCU GPIO
-   │
-   │ Señal PWM
-   ▼
- Servo
-   │
-   ├── Posición
-   │
-   ├── Apertura
-   │
-   └── Cierre
-```
-
-El rango de control utilizado es:
-
-```text
-0° ───────────────────────── 180°
-```
-
-Aplicaciones:
-
-* Apertura y cierre de compuertas.
-* Mecanismos de ventilación.
-* Válvulas mecánicas.
-* Movimiento de sensores.
-* Automatización de pequeñas estructuras.
-
-> Para servos de tamaño medio o grande se recomienda una fuente de alimentación independiente. El NodeMCU no debe alimentar directamente un servo que consuma una cantidad significativa de corriente.
+Analog output wired directly to `A0` (powered from `3.3V` and `GND`). In the full TerraNode controller (`soil_moisture` driver), raw readings are calibrated using `dry` and `wet` reference values into `0–100%`.
 
 ---
 
-# 4. BMP180 / GY-68
+## 4. Servo Motor (PWM)
 
-El BMP180 se comunica mediante el bus I²C.
-
-Se ha probado correctamente la lectura de:
-
-* Temperatura.
-* Presión atmosférica.
-* Altitud estimada.
-
-## Dirección I²C
+### Wiring
 
 ```text
-0x77
+Servo                    NodeMCU / External PSU
+─────                    ──────────────────────
+Red         ───────────► +5V power
+Brown/Black ───────────► GND (shared with NodeMCU GND)
+Orange/Yel  ───────────► Digital PWM GPIO (e.g. D6 / D7)
 ```
 
-El CHIP ID leído correctamente fue:
+> **Important:** Share ground (`GND`) between the external 5 V supply and the NodeMCU. Do not power medium or large servos directly from the NodeMCU regulator. Control range: `0°–180°`.
 
-```text
-Registro: 0xD0
-Valor:    0x55
-```
+---
 
-Lo que confirma la comunicación correcta con un BMP180.
+## 5. BMP180 / GY-68 (I²C Temperature, Pressure & Altitude)
 
-## Conexiones
+- **I²C Address:** `0x77`
+- **Chip ID Check:** Register `0xD0` returns `0x55`
 
-Para el NodeMCU ESP8266:
+### Wiring (NodeMCU ESP8266)
 
 ```text
 BMP180 / GY-68          NodeMCU
 ──────────────          ───────
-
 VCC          ─────────► 3.3V
 GND          ─────────► GND
 SDA          ─────────► D2 / GPIO4
 SCL          ─────────► D1 / GPIO5
 ```
 
-Diagrama:
-
 ```text
                  NodeMCU
               ┌─────────────┐
-              │             │
 3.3V ─────────┤ 3.3V     D2 ├──────── SDA
 GND  ─────────┤ GND      D1 ├──────── SCL
-              │             │
               └─────────────┘
-                     │
                      │ I²C
                      ▼
               ┌─────────────┐
@@ -277,168 +143,17 @@ GND  ─────────┤ GND      D1 ├──────── SCL
               └─────────────┘
 ```
 
-La comunicación se realiza mediante:
-
-```text
-Python
-   │
-   │ TCP/IP WiFi
-   ▼
-StandardFirmataWiFi
-   │
-   │ I²C
-   ▼
-BMP180
-```
-
-El sensor proporciona una lectura bruta de temperatura (`UT`) y presión (`UP`).
-
-Estas lecturas se compensan utilizando los coeficientes de calibración internos del sensor:
-
-```text
-AC1
-AC2
-AC3
-AC4
-AC5
-AC6
-
-B1
-B2
-
-MB
-MC
-MD
-```
-
-Posteriormente Python calcula:
-
-```text
-Temperatura
-     │
-     ▼
-Presión atmosférica
-     │
-     ▼
-Altitud estimada
-```
-
-Ejemplo de lectura obtenida durante las pruebas:
-
-```text
-UT = 30701
-
-Temperatura = 30.55 °C
-```
+Python fetches the 11 internal EEPROM calibration coefficients (`AC1`–`AC6`, `B1`, `B2`, `MB`, `MC`, `MD`) and compensates raw temperature (`UT`) and pressure (`UP`) into °C, hPa, and estimated altitude (m).
 
 ---
 
-# Arquitectura completa del sistema
+## Tested Components Summary
 
-```text
-                         ┌─────────────────┐
-                         │     Python      │
-                         │                 │
-                         │ Lógica / Control│
-                         └────────┬────────┘
-                                  │
-                           WiFi / TCP-IP
-                           Puerto 3030
-                                  │
-                                  ▼
-                         ┌─────────────────┐
-                         │    NodeMCU      │
-                         │    ESP8266      │
-                         │                 │
-                         │ StandardFirmata │
-                         └────────┬────────┘
-                                  │
-            ┌─────────────────────┼──────────────────────┐
-            │                     │                      │
-            ▼                     ▼                      ▼
-         GPIO OUT               ANALÓGICO               I²C
-            │                     │                      │
-            │                     │                      │
-          RELÉ                   LDR                  BMP180
-            │                                            │
-            │                                            ├── Temperatura
-            │                                            ├── Presión
-            │                                            └── Altitud
-            │
-            ▼
-       Dispositivo
-       externo
-
-
-                    GPIO / PWM
-                        │
-                        ▼
-                      SERVO
-```
-
----
-
-# Componentes probados
-
-| Componente      | Tipo              | Comunicación   | Estado      |
-| --------------- | ----------------- | -------------- | ----------- |
-| NodeMCU ESP8266 | Controlador       | WiFi / Firmata | Funcionando |
-| Relé            | Salida digital    | GPIO           | Funcionando |
-| LDR             | Entrada analógica | A0             | Funcionando |
-| Servo           | Salida PWM        | GPIO           | Funcionando |
-| BMP180 / GY-68  | Sensor ambiental  | I²C            | Funcionando |
-
----
-
-# Flujo de comunicación
-
-```text
-┌─────────────┐
-│   PYTHON    │
-└──────┬──────┘
-       │
-       │ WiFi
-       │ TCP/IP
-       ▼
-┌─────────────────────┐
-│ StandardFirmataWiFi │
-│                     │
-│      NodeMCU        │
-└──────────┬──────────┘
-           │
-     ┌─────┼──────┐
-     │     │      │
-    GPIO   A0    I²C
-     │     │      │
-     │     │      └──── BMP180
-     │     │
-     │     └─────────── LDR
-     │
-     ├───────────────── RELÉ
-     │
-     └───────────────── SERVO
-```
-
----
-
-# Posibles ampliaciones
-
-El sistema puede ampliarse fácilmente con:
-
-```text
-🌱 Humedad del suelo
-🌡️ Temperatura ambiental
-💧 Nivel de depósito
-🚰 Caudalímetro
-🌧️ Pluviómetro
-💨 Anemómetro
-🧭 Dirección del viento
-🔋 Monitorización de batería
-☀️ Monitorización solar
-🚿 Electroválvulas
-⚡ Control de bombas
-📊 Registro histórico de datos
-🧠 Automatización basada en reglas
-```
-
-La arquitectura permite utilizar el NodeMCU como nodo físico de entrada/salida mientras Python actúa como sistema central de control y automatización.
+| Component                  | Type           | Interface      | Status  |
+| -------------------------- | -------------- | -------------- | ------- |
+| NodeMCU ESP8266            | Controller     | Wi-Fi / Firmata| Working |
+| Relay                      | Digital Output | GPIO           | Working |
+| LDR                        | Analog Input   | A0             | Working |
+| Capacitive Soil Moisture   | Analog Input   | A0             | Working |
+| Servo                      | PWM Output     | GPIO           | Working |
+| BMP180 / GY-68             | Environmental  | I²C (`0x77`)   | Working |

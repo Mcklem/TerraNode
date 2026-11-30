@@ -1,87 +1,106 @@
-# 🛡️ TerraNode — Registro Consolidado de Auditorías de Seguridad y Remediaciones
+# 🛡️ TerraNode — Consolidated Security Audit & Remediation Log
 
-**Fecha de Actualización:** 23 de Noviembre de 2026  
-**Proyecto:** TerraNode Distributed IoT Architecture (Frontend Next.js, Backend FastAPI, Firmware ESP8266/ESP32, Protocolo MCP)  
-**Alcance:** Capa Ciberfísica, Hardware/Firmware, Red IoT, API REST, WebSocket/SSE, Agentes IA Autónomos (MCP) y Frontend.
-
----
-
-## Índice General
-1. [Resumen Ejecutivo de Seguridad Multicapa](#1-resumen-ejecutivo-de-seguridad-multicapa)
-2. [Auditoría 1: Evaluación Inicial de Vulnerabilidades (Ciclo SEC-01 a SEC-15)](#2-auditoría-1-evaluación-inicial-de-vulnerabilidades-ciclo-sec-01-a-sec-15)
-3. [Auditoría 2: Taxonomía Maestra de Seguridad (Ciclo TN-HW, TN-BE, TN-AI, TN-FE)](#3-auditoría-2-taxonomía-maestra-de-seguridad-ciclo-tn-hw-tn-be-tn-ai-tn-fe)
-4. [Trazabilidad de Comentarios en Código Fuente](#4-trazabilidad-de-comentarios-en-código-fuente)
-5. [Batería de Pruebas de Seguridad y Verificación](#5-batería-de-pruebas-de-seguridad-y-verificación)
+**Audit Date:** November 23, 2026 *(re-verified November 30, 2026)*  
+**Project:** TerraNode Distributed IoT Architecture (Next.js Frontend, FastAPI Backend, ESP8266 Firmware, BMS Subsystem, and MCP Protocol)  
+**Scope:** Cyber-Physical Layer, Hardware/Firmware, IoT Network, BMS Batteries, REST API, SSE, Autonomous AI Agents (MCP), and Frontend.
 
 ---
 
-## 1. Resumen Ejecutivo de Seguridad Multicapa
-
-El ecosistema TerraNode opera en la intersección crítica entre software de orquestación, agentes de inteligencia artificial autónomos y actuadores de potencia física (bombas de agua de 220V, electroválvulas, servomotores). Para garantizar la integridad física y lógica del sistema, se han ejecutado dos ciclos integrales de auditoría de seguridad:
-
-1. **Auditoría Inicial (SEC):** Focalizada en configuración de secretos en disco, validación de endpoints HTTP, seguridad de red y blindaje básico de firmware y herramientas MCP. Consolidada y resuelta en commit `de0ba46`.
-2. **Auditoría Avanzada bajo Taxonomía Maestra v1.1 (TN):** Evaluación exhaustiva aplicando `Master Security Vulnerability Taxonomy.md` (v1.1), incorporando análisis de cadenas de ataque (*Attack Chains*), directivas de aislamiento de telemetría de sensores, seguridad de memoria en microcontroladores (OOB write/read), invariantes ciberfísicos autónomos de hardware (Hard Stop 15m), protección contra agotamiento de recursos (DoS por SSE), contención de inyección indirecta de prompts en agentes MCP y aislamiento de credenciales en memoria del navegador (*Write-Only*).
+## Table of Contents
+1. [Executive Summary of Multi-Layer Security](#1-executive-summary-of-multi-layer-security)
+2. [Audit 1: Initial Vulnerability Assessment (Cycle SEC-01 to SEC-15)](#2-audit-1-initial-vulnerability-assessment-cycle-sec-01-to-sec-15)
+3. [Audit 2: Master Security Taxonomy (Cycle TN-HW, TN-BE, TN-AI, TN-FE)](#3-audit-2-master-security-taxonomy-cycle-tn-hw-tn-be-tn-ai-tn-fe)
+4. [Source Code Traceability Markers](#4-source-code-traceability-markers)
+5. [Additional Security Controls in Newer Modules](#5-additional-security-controls-in-newer-modules-bms-batteries--firmware-resilience)
+6. [Security Test Suite & Verification](#6-security-test-suite--verification)
 
 ---
 
-## 2. Auditoría 1: Evaluación Inicial de Vulnerabilidades (Ciclo SEC-01 a SEC-15)
-*Estado: Solventado en commit `de0ba46`*.
+## 1. Executive Summary of Multi-Layer Security
 
-| Código | Componente | Vulnerabilidad / Hallazgo | Severidad | Solución Implementada | Estado |
+The TerraNode ecosystem operates at the critical intersection of orchestration software, autonomous AI agents, and physical power actuators (220 V water pumps, solenoid valves, servomotors). To protect both logical and physical safety, two comprehensive security audit cycles have been completed:
+
+1. **Initial Audit (`SEC`):** Focused on secrets on disk, HTTP endpoint validation, network security, firmware authentication hardening, and MCP tool limits. Consolidated and resolved in commit `de0ba46`.
+2. **Advanced Audit under Master Security Taxonomy v1.1 (`TN`):** Full evaluation applying the Master Security Vulnerability Taxonomy v1.1, covering *Attack Chains*, sensor telemetry isolation, microcontroller memory safety (OOB read/write), autonomous cyber-physical hardware invariants (15-minute Hard Stop), SSE DoS concurrency caps, indirect prompt-injection containment in MCP agents, and browser *Write-Only* credential isolation.
+
+---
+
+## 2. Audit 1: Initial Vulnerability Assessment (Cycle SEC-01 to SEC-15)
+*Status: Resolved in commit `de0ba46`.*
+
+| Code | Component | Vulnerability / Finding | Severity | Remediation Implemented | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **SEC-01** | `iot_controller/api/app.py` | CORS Wildcard permisivo (`*`) con `allow_credentials=True` | ALTA | Orígenes estrictos desde `CORS_ORIGINS` o localhost en desarrollo. | ✅ Solventado |
-| **SEC-02** | `iot_controller/config_manager/` | Secretos en claro en `system.yaml` | CRÍTICA | Gestor `EnvSecretManager` (`env_manager.py`) con interpolación `${VAR}` y persistencia a `.env`. | ✅ Solventado |
-| **SEC-03** | `SecureStandardFirmataWiFi.ino` | Bypass de autenticación al cambiar modos de pin | CRÍTICA | Verificación estricta de `isNodeAuthenticated` en `setPinModeCallback` y `enableI2CPins`. | ✅ Solventado |
-| **SEC-05** | `webhook.py` | SSRF en canales de notificación webhook | ALTA | Validador `is_safe_webhook_url` que bloquea IPs privadas (RFC 1918), loopback, link-local y metadata de cloud (169.254.169.254). | ✅ Solventado |
-| **SEC-07B**| `route.ts` (Next.js) | Confused Deputy en proxy de Frontend | MEDIA | Desactivado reenvío ciego de cabeceras sensibles (`Authorization`, `Cookie`) hacia el backend. | ✅ Solventado |
-| **SEC-08** | `SecureStandardFirmataWiFi.ino` | Watchdog reseteado por paquetes no autenticados | MEDIA | `lastTrafficMillis` condicionado a `isNodeAuthenticated == true`. | ✅ Solventado |
-| **SEC-09** | `device_tools.py` (MCP) | Capacidad destructiva ilimitada por agentes IA | ALTA | Límite forzado de TTL (máx 15 min), acotación de ángulos de servo y soporte para aprobación humana (HITL). | ✅ Solventado |
-| **SEC-10** | `next.config.mjs` | Ausencia de cabeceras de seguridad HTTP | BAJA | Inyección de `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` y `Permissions-Policy`. | ✅ Solventado |
-| **SEC-11** | `SecureStandardFirmataWiFi.ino` | Ataque de temporización (Timing Attack) en clave | MEDIA | Comparador en tiempo constante `constantTimeEquals` para tokens de autenticación de nodos. | ✅ Solventado |
-| **SEC-12** | `workspace.py` | Path Traversal vía identificador de compilación | ALTA | Validación estricta con regex UUIDv4 en `build_id`. | ✅ Solventado |
-| **SEC-13** | `SecureStandardFirmataWiFi.ino` | Relés activos accidentalmente al resetear | ALTA | Modo predeterminado `PIN_MODE_PULLUP` en reinicios para mantener relés active-low en estado apagado. | ✅ Solventado |
-| **SEC-15** | `app.py` | Comparación insegura de API Key | MEDIA | Comparación criptográfica en tiempo constante con `secrets.compare_digest`. | ✅ Solventado |
+| **SEC-01** | `iot_controller/api/app.py` | Permissive wildcard CORS (`*`) with `allow_credentials=True` | HIGH | Strict origins from `CORS_ORIGINS` in production and localhost-only in development. | ✅ Resolved |
+| **SEC-02** | `iot_controller/config_manager/` | Plaintext secrets inside `system.yaml` | CRITICAL | `EnvSecretManager` (`env_manager.py`) with `${VAR}` interpolation and automatic isolation to `.env`. | ✅ Resolved |
+| **SEC-03** | `SecureStandardFirmataWiFi.ino` | Auth bypass when changing pin modes | CRITICAL | Strict `isNodeAuthenticated` check enforced in `setPinModeCallback` and `enableI2CPins`. | ✅ Resolved |
+| **SEC-05** | `webhook.py` | SSRF in webhook notification channels | HIGH | `is_safe_webhook_url` validator blocking RFC 1918 private IPs, loopback, link-local, and cloud metadata (`169.254.169.254`). | ✅ Resolved |
+| **SEC-07B**| `route.ts` (Next.js) | Confused Deputy in frontend API proxy | MEDIUM | Disabled blind forwarding of server-side credentials in production; requires client-supplied `X-API-Key` or `Authorization`. | ✅ Resolved |
+| **SEC-08** | `SecureStandardFirmataWiFi.ino` | Watchdog reset by unauthenticated traffic | MEDIUM | `lastTrafficMillis` update gated on `isNodeAuthenticated == true`. | ✅ Resolved |
+| **SEC-09** | `device_tools.py` (MCP) | Unbounded destructive actuator control by AI agents | HIGH | Strict action allowlist, 15-minute max TTL cap, servo angle bounds `[0°, 180°]`, and optional HITL gate. | ✅ Resolved |
+| **SEC-10** | `next.config.mjs` | Missing HTTP security headers | LOW | Added `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, and `Content-Security-Policy`. | ✅ Resolved |
+| **SEC-11** | `SecureStandardFirmataWiFi.ino` | Timing attack on node authentication key | MEDIUM | Constant-time comparator `constantTimeEquals` for node auth tokens. | ✅ Resolved |
+| **SEC-12** | `workspace.py` | Path traversal via firmware build ID | HIGH | Strict UUIDv4 regex validation on `build_id`. | ✅ Resolved |
+| **SEC-13** | `SecureStandardFirmataWiFi.ino` | Active-low relays energizing accidentally on reset | HIGH | Default `PIN_MODE_PULLUP` on reset to keep active-low relays safely OFF. | ✅ Resolved |
+| **SEC-15** | `app.py` | Non-constant-time API key comparison | MEDIUM | Constant-time cryptographic comparison via `secrets.compare_digest`. | ✅ Resolved |
 
 ---
 
-## 3. Auditoría 2: Taxonomía Maestra de Seguridad (Ciclo TN-HW, TN-BE, TN-AI, TN-FE)
-*Estado: Implementado y verificado en ciclo actual*.
+## 3. Audit 2: Master Security Taxonomy (Cycle TN-HW, TN-BE, TN-AI, TN-FE)
+*Status: Implemented and verified.*
 
-| Código | Taxonomía CWE / OWASP | Componente Afectado | Descripción del Hallazgo | Solución Implementada | Estado |
+| Code | CWE / OWASP | Affected Component | Finding Description | Remediation Implemented | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **TN-HW-01** | CWE-120, CWE-787 | `SecureStandardFirmataWiFi.ino` (template y original) | Buffer Overflow (OOB Write) en buffer I2C de firmware al recibir >61 bytes. | Acotación estricta de `numBytes` a `sizeof(i2cRxData) - 2` (62 bytes) antes del bucle de lectura. | ✅ Solventado |
-| **TN-HW-02** | CWE-125 | `SecureStandardFirmataWiFi.ino` (template y original) | Out-of-bounds Read en desplazamiento de la cola de consultas I2C cuando `i == 7`. | Corrección del límite del bucle a `if (i + 1 < I2C_MAX_QUERIES)`. | ✅ Solventado |
-| **TN-HW-05** | CWE-1188, SIL Fail-Safe | `SecureStandardFirmataWiFi.ino` (template y original) | Ausencia de interlock físico autónomo en microcontrolador si el backend/IA falla con bomba encendida. | Invariante de hardware autónomo: temporizador en firmware que corta automáticamente cualquier pin activo a los 15 min (`HARD_STOP_MAX_RUNTIME_MS`) e impone 30s de enfriamiento. | ✅ Solventado |
-| **TN-BE-01** | CWE-1188, CWE-276 | `settings.py`, `app.py`, `.env.example`, `.env` | Vinculación predeterminada a `0.0.0.0` exponiendo endpoints sin autenticación en desarrollo. | Host binding por defecto restringido a `127.0.0.1` (loopback seguro). Alerta de seguridad si se enlaza a `0.0.0.0` sin clave. | ✅ Solventado |
-| **TN-BE-04** | CWE-400, CWE-770 | `iot_controller/api/routes/events.py` | DoS por agotamiento de recursos ante conexiones concurrentes masivas a `/events/stream`. | Semáforo de concurrencia máxima (`MAX_CONCURRENT_SSE_CONNECTIONS = 10`) retornando HTTP 429 Too Many Requests al excederlo. | ✅ Solventado |
-| **TN-AI-01** | LLM01:2025, CWE-863 | `iot_controller/mcp_server/server.py` | Instrucciones de agente MCP carentes de directivas defensivas contra inyección indirecta de prompts. | Inyección de directivas maestras: tratar lecturas de sensores y telemetría estrictamente como datos pasivos no ejecutables y prohibir anulación de límites ciberfísicos. | ✅ Solventado |
-| **TN-AI-02** | LLM06:2025, CWE-250 | `iot_controller/mcp_server/tools/system_tools.py` | Agentes IA podían desactivar reglas críticas de seguridad (`toggle_rule`) sin supervisión. | Guardrail de seguridad: bloqueo autónomo con `action_blocked: True` si un agente intenta pausar o apagar reglas marcadas como `safety_critical` o de protección física. | ✅ Solventado |
-| **TN-FE-01** | CWE-200, CWE-312 | `NotificationsTab.tsx`, `NodesTab.tsx` | Exfiltración de credenciales reales guardadas hacia la memoria del navegador vía botón "ojo". | Principio Write-Only: las credenciales guardadas permanecen enmascaradas y nunca se descargan descifradas al navegador. El botón de visibilidad solo opera sobre texto nuevo que el usuario esté escribiendo activamente. | ✅ Solventado |
+| **TN-HW-01** | CWE-120, CWE-787 | `SecureStandardFirmataWiFi.ino` (template & original) | I2C receive buffer overflow (OOB write) when receiving >61 bytes. | Clamped `numBytes` to `sizeof(i2cRxData) - 2` (62 bytes) before the read loop. | ✅ Resolved |
+| **TN-HW-02** | CWE-125 | `SecureStandardFirmataWiFi.ino` (template & original) | Out-of-bounds read when shifting I2C query queue at `i == 7`. | Bounded shift condition to `if (i + 1 < I2C_MAX_QUERIES)`. | ✅ Resolved |
+| **TN-HW-05** | CWE-1188, SIL Fail-Safe | `SecureStandardFirmataWiFi.ino` (template & original) | No autonomous hardware interlock if backend/AI hangs while a pump is running. | Autonomous hardware timer automatically cutting any active pin after 15 minutes (`HARD_STOP_MAX_RUNTIME_MS`) with a 30 s cooldown. | ✅ Resolved |
+| **TN-BE-01** | CWE-1188, CWE-276 | `settings.py`, `app.py`, `.env.example`, `.env` | Default `0.0.0.0` binding exposing unauthenticated dev endpoints on LAN. | Default bind restricted to `127.0.0.1` (loopback). Emits security warning if bound to `0.0.0.0` without auth. | ✅ Resolved |
+| **TN-BE-04** | CWE-400, CWE-770 | `iot_controller/api/routes/events.py` | Resource exhaustion DoS via unbounded concurrent `/events/stream` SSE connections. | Concurrency cap (`MAX_CONCURRENT_SSE_CONNECTIONS = 10`) returning HTTP `429 Too Many Requests`. | ✅ Resolved |
+| **TN-AI-01** | LLM01:2025, CWE-863 | `iot_controller/mcp_server/server.py` | MCP server instructions lacked indirect prompt-injection directives. | Master defensive instructions classifying sensor telemetry as untrusted passive data and prohibiting invariant overrides. | ✅ Resolved |
+| **TN-AI-02** | LLM06:2025, CWE-250 | `iot_controller/mcp_server/tools/system_tools.py` | AI agents could disable safety-critical automation rules (`toggle_rule`) autonomously. | Guardrail returning `action_blocked: True` whenever an agent attempts to disable `safety_critical` or physical-protection rules. | ✅ Resolved |
+| **TN-FE-01** | CWE-200, CWE-312 | `NotificationsTab.tsx`, `NodesTab.tsx` | Exfiltration of stored plaintext secrets into browser memory via visibility toggle. | *Write-Only* principle: stored credentials stay masked server-side; the eye icon only reveals newly typed input. | ✅ Resolved |
 
 ---
 
-## 4. Trazabilidad de Comentarios en Código Fuente
+## 4. Source Code Traceability Markers
 
-Para garantizar la auditabilidad y el cumplimiento del principio de trazabilidad defensiva, cada remediación cuenta con comentarios explícitos en el código fuente referenciando su código de auditoría:
+Each remediation carries explicit code markers referencing its audit identifier:
 
-- `// [TN-HW-01]`: Presente en `readAndReportData()` en ambos ficheros `SecureStandardFirmataWiFi.ino` (template y original).
-- `// [TN-HW-02]`: Presente en el caso `I2C_STOP_READING` de `sysexCallback()`.
-- `// [TN-HW-05]`: Presente en definiciones globales (`HARD_STOP_MAX_RUNTIME_MS`), `setPinValueCallback()`, `digitalWriteCallback()`, `systemResetCallback()` y el bucle principal `loop()`.
-- `# [TN-BE-01]`: Presente en `settings.py`, `app.py`, `.env.example` y `.env`.
-- `# [TN-BE-04]`: Presente en `iot_controller/api/routes/events.py` en el control de concurrencia de `/stream`.
-- `# [TN-AI-01]`: Presente en `iot_controller/mcp_server/server.py` en las instrucciones maestras del servidor MCP.
-- `# [TN-AI-02]`: Presente en `iot_controller/mcp_server/tools/system_tools.py` en la herramienta `toggle_rule`.
-- `// [TN-FE-01]`: Presente en `NotificationsTab.tsx` y `NodesTab.tsx` en las funciones `toggleShowSecret` y `toggleSecretReveal`.
+- `// [TN-HW-01]`: In `readAndReportData()` in both `SecureStandardFirmataWiFi.ino` files (template and original).
+- `// [TN-HW-02]`: In the `I2C_STOP_READING` branch of `sysexCallback()`.
+- `// [TN-HW-05]`: In global definitions (`HARD_STOP_MAX_RUNTIME_MS`), `setPinValueCallback()`, `digitalWriteCallback()`, `systemResetCallback()`, and `loop()`.
+- `# [TN-BE-01]`: In `settings.py`, `app.py`, `.env.example`, and `.env`.
+- `# [TN-BE-04]`: In `iot_controller/api/routes/events.py` on `/stream` concurrency control.
+- `# [TN-AI-01]`: In `iot_controller/mcp_server/server.py` master MCP instructions.
+- `# [TN-AI-02]`: In `iot_controller/mcp_server/tools/system_tools.py` inside `toggle_rule`.
+- `// [TN-FE-01]`: In `NotificationsTab.tsx` and `NodesTab.tsx` inside `toggleShowSecret` and `toggleSecretReveal`.
 
 ---
 
-## 5. Batería de Pruebas de Seguridad y Verificación
+## 5. Additional Security Controls in Newer Modules (BMS Batteries & Firmware Resilience)
 
-Se implementó una suite de pruebas automatizada dedicada:
-- **Fichero de Test:** `iot_controller/tests/test_security_master_taxonomy.py`
-  - `test_tn_be_01_safe_localhost_binding_default`: Valida el host binding por defecto a `127.0.0.1`.
-  - `test_tn_ai_01_mcp_defensive_instructions`: Valida directivas anti-inyección de prompts e invariantes en MCP.
-  - `test_tn_ai_02_toggle_rule_safety_guardrail`: Valida bloqueo de desactivación de reglas de seguridad por IA.
-  - `test_tn_be_04_sse_concurrency_limiting`: Valida respuesta HTTP 429 ante saturación de conexiones SSE.
-  - `test_tn_hw_firmware_defense_comments_and_clamps`: Valida la presencia de acotaciones de memoria e invariantes de parada de emergencia en firmware.
-- **Resultado Global:** 123 pruebas unitarias y de integración superadas con éxito (`123 passed in 17.35s`), con 0 regresiones.
+Modules introduced after the `SEC` and `TN` cycles incorporate preventative controls by design:
+
+| Module | Security Control Implemented | Source Reference |
+| :--- | :--- | :--- |
+| **`http_json` Battery Provider** | Anti-SSRF URL validation (only `http://`/`https://`, blocks `169.254.169.254`, `metadata.google.internal`, link-local, multicast) and strict **256 KB** response size cap. | `iot_controller/batteries/providers/http_json.py` |
+| **BMS Batteries (Cyber-Physical)** | Strictly **read-only** monitoring (no MOSFET write registers) plus `PASSIVE_EXTERNAL_TELEMETRY` tagging in MCP `list_batteries` and `get_battery_telemetry`. | `iot_controller/batteries/manager.py`, `iot_controller/mcp_server/tools/device_tools.py` |
+| **ESP8266 Firmware (TCP/Watchdog)** | Active eviction of zombie TCP sockets (`stream.stop()`), 10 s unauthenticated client timeout, and bidirectional heartbeat (`0x7A`/`0x7B`). | `iot_hardware/firmware/templates/secure_firmata_wifi/SecureStandardFirmataWiFi.ino` |
+| **Firmware Studio (Binaries)** | Strict ESP8266 header checks (`0xE9` at `0x0000` and `0x1000`), unique `TNCFG_MAGIC_V2!` verification, CRC32/XOR/CRC8266 recomputation, and rejection of mock/corrupted binaries on both backend and `WebSerialFlasher`. | `iot_controller/firmware/binary_patcher.py`, `iot_web/components/firmware-studio/WebSerialFlasher.tsx` |
+
+---
+
+## 6. Security Test Suite & Verification
+
+Dedicated automated verification suite:
+- **Security Test File:** `iot_controller/tests/test_security_master_taxonomy.py`
+  - `test_tn_be_01_safe_localhost_binding_default`: Verifies safe `127.0.0.1` default host binding.
+  - `test_tn_ai_01_mcp_defensive_instructions`: Verifies MCP anti-prompt-injection directives and physical invariants.
+  - `test_tn_ai_02_toggle_rule_safety_guardrail`: Verifies blocking of AI attempts to disable safety-critical rules.
+  - `test_tn_be_04_sse_concurrency_limiting`: Verifies HTTP `429` enforcement under SSE saturation.
+  - `test_tn_hw_firmware_defense_comments_and_clamps`: Verifies firmware memory clamps and emergency Hard Stop invariants.
+- **Complementary resilience, battery, config, and firmware tests:** `test_secure_firmata_node.py`, `test_env_manager.py`, `test_batteries.py`, `test_firmware.py`, `test_api.py`.
+- **Execution command (from repository root):**
+  ```bash
+  PYTHONPATH=iot_controller python -m unittest discover -s iot_controller/tests -p "test_*.py"
+  ```
+- **Verified Global Result (2026-11-30):** **145 unit and integration tests passing** (`Ran 145 tests`, `OK`), with 0 regressions.
