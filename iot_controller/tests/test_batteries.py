@@ -29,10 +29,22 @@ from batteries.manager import BatteryManager, ManagedBattery
 from batteries.models import BatteryStatus, ChargeState
 from batteries.providers.base import (
     BatteryConfigurationError,
+    BatteryConnectionError,
     BatteryProtocolError,
     BatteryTimeoutError,
 )
-from batteries.providers.ecoworthy_ble import EcoWorthyBleProvider
+from batteries.providers.ecoworthy_0b_codec import (
+    CMD_CELLS as OW0B_CMD_CELLS,
+    CMD_MAIN as OW0B_CMD_MAIN,
+    INIT_COMMANDS as OW0B_INIT_COMMANDS,
+    EcoWorthy0BParser,
+    build_telemetry as build_ow0b_telemetry,
+    crc16_modbus,
+    is_ecoworthy_0b_name,
+    parse_cells_frame as parse_ow0b_cells,
+    parse_main_frame as parse_ow0b_main,
+)
+from batteries.providers.ecoworthy_ble import BleakBleTransport, EcoWorthyBleProvider
 from batteries.providers.http_json import HttpJsonBatteryProvider
 from batteries.providers.jbd_codec import (
     CMD_BASIC_INFO,
@@ -784,6 +796,515 @@ rules:
         ):
             r_forb = self.client.post(forbidden_path, json={"charge": False, "discharge": False})
             self.assertIn(r_forb.status_code, (404, 405))
+
+
+# Real captured V2 frames from ECO-WORTHY 0B_7808 (C0:D1:1F:F0:7A:49, 12V 314Ah)
+OW0B_REAL_A1 = bytes.fromhex(
+    "c0d11ff07a49a100000803440008002a00640531fff400017aa8000100010000"
+    "000000000000000100020000ffff00000000000000000000000300007aa80000"
+    "00000000000000000000000000000000c490"
+)
+OW0B_REAL_A2 = bytes.fromhex(
+    "c0d11ff07a49a2000008035600040cff0cf60d000cfdffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffff00030053004e0050fc18fc18fc18fc18fc18"
+    "fc188b6a"
+)
+
+# Real captured V2 frames from a second battery (ECO-WORTHY 0B_7AD5, C1:06:0D:2F:54:33)
+OW0B_OTHER_A1 = bytes.fromhex(
+    "c1060d2f5433a100000803440008001c00640526000000007aa8000100010000"
+    "000000000000000000000000ffff00000000000000000000000300007aa80000"
+    "000000000000000000000000000000003365"
+)
+OW0B_OTHER_A2 = bytes.fromhex(
+    "c1060d2f5433a2000008035600040ce20ce00ce10ce3ffffffffffffffffffff"
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "ffffffffffffffffffffffffffff0003010101060106fc18fc18fc18fc18fc18"
+    "fc183ec5"
+)
+
+
+def _build_ow0b_a1(
+    *,
+    prefix: bytes = b"",
+    soc: int = 65,
+    soh: int = 99,
+    voltage_v: float = 26.40,
+    current_a: float = 5.25,
+    nominal_ah: float = 200.0,
+    problem_code: int = 0,
+) -> bytes:
+    """Build a valid synthetic ECO-WORTHY 0B/02 0xA1 frame (V1 when prefix=b'', V2 when len=6)."""
+    is_v2 = len(prefix) == 6
+    s = bytearray(82)
+    if is_v2:
+        s[2:8] = prefix
+        s[8] = OW0B_CMD_MAIN
+    else:
+        s[0] = OW0B_CMD_MAIN
+    s[16:18] = int(soc).to_bytes(2, "big")
+    s[18:20] = int(soh).to_bytes(2, "big")
+    s[20:22] = int(round(voltage_v * 100)).to_bytes(2, "big")
+    cur_scale = 10.0 if is_v2 else 100.0
+    s[22:24] = int(round(current_a * cur_scale)).to_bytes(2, "big", signed=True)
+    s[26:28] = int(round(nominal_ah * 100)).to_bytes(2, "big")
+    s[51:53] = int(problem_code).to_bytes(2, "big")
+    body = bytes(s[2:82] if is_v2 else s[0:80])
+    return body + crc16_modbus(body).to_bytes(2, "little")
+
+
+def _build_ow0b_a2(
+    *,
+    prefix: bytes = b"",
+    cells_mv: List[int],
+    temps_c: List[float],
+) -> bytes:
+    """Build a valid synthetic ECO-WORTHY 0B/02 0xA2 frame (V1 or V2)."""
+    is_v2 = len(prefix) == 6
+    s = bytearray(100)
+    if is_v2:
+        s[2:8] = prefix
+        s[8] = OW0B_CMD_CELLS
+    else:
+        s[0] = OW0B_CMD_CELLS
+    s[14:16] = len(cells_mv).to_bytes(2, "big")
+    for idx in range(32):
+        offset = 16 + idx * 2
+        val = cells_mv[idx] if idx < len(cells_mv) else 0xFFFF
+        s[offset : offset + 2] = int(val).to_bytes(2, "big")
+    s[80:82] = len(temps_c).to_bytes(2, "big")
+    for idx in range(9):
+        offset = 82 + idx * 2
+        raw_t = int(round(temps_c[idx] * 10)) if idx < len(temps_c) else -1000
+        s[offset : offset + 2] = raw_t.to_bytes(2, "big", signed=True)
+    body = bytes(s[2:100] if is_v2 else s[0:98])
+    return body + crc16_modbus(body).to_bytes(2, "little")
+
+
+class Fake0BBleTransport:
+    """Fake BLE transport for ECO-WORTHY 0B/02 streaming, fallback write mode, and disconnect tests."""
+
+    def __init__(
+        self,
+        stream_frames: List[bytes],
+        *,
+        device_name: Optional[str] = "ECO-WORTHY 0B_7808",
+        mtu_chunk_size: int = 247,
+        fail_write_with_response: bool = False,
+        disconnect_on_write: bool = False,
+    ) -> None:
+        self.stream_frames = stream_frames
+        self.device_name = device_name
+        self.mtu_chunk_size = mtu_chunk_size
+        self.fail_write_with_response = fail_write_with_response
+        self.disconnect_on_write = disconnect_on_write
+        self._connected = False
+        self._on_notification = None
+        self._on_disconnect = None
+        self.write_calls: List[tuple] = []
+        self.connect_count = 0
+        self.disconnect_count = 0
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    @property
+    def notify_char_uuid(self) -> Optional[str]:
+        return "0000fff1-0000-1000-8000-00805f9b34fb" if self._connected else None
+
+    @property
+    def write_char_uuid(self) -> Optional[str]:
+        return "0000fff2-0000-1000-8000-00805f9b34fb" if self._connected else None
+
+    @property
+    def write_without_response(self) -> Optional[bool]:
+        return True if self._connected else None
+
+    async def connect(self, *, on_notification, on_disconnect) -> None:
+        self._connected = True
+        self._on_notification = on_notification
+        self._on_disconnect = on_disconnect
+        self.connect_count += 1
+
+    async def disconnect(self) -> None:
+        if self._connected:
+            self._connected = False
+            self.disconnect_count += 1
+
+    async def write(self, data: bytes) -> None:
+        await self.write_with_mode(data, response=False)
+
+    async def write_with_mode(self, data: bytes, *, response: bool) -> None:
+        self.write_calls.append((data, response))
+        if self.disconnect_on_write:
+            self._connected = False
+            if self._on_disconnect:
+                self._on_disconnect()
+            raise BatteryConnectionError("Disconnected during write")
+        if response and self.fail_write_with_response:
+            raise BatteryConnectionError("Write with response rejected")
+        if data in OW0B_INIT_COMMANDS and self._on_notification:
+            loop = asyncio.get_running_loop()
+            for frame in self.stream_frames:
+                for idx in range(0, len(frame), self.mtu_chunk_size):
+                    loop.call_soon(self._on_notification, frame[idx : idx + self.mtu_chunk_size])
+
+
+class TestEcoWorthy0BCodec(unittest.TestCase):
+    """Pure protocol tests for ECO-WORTHY / DCHOUSE 0B/02 (V1 & V2) frames."""
+
+    def test_name_detection(self):
+        self.assertTrue(is_ecoworthy_0b_name("ECO-WORTHY 0B_7808"))
+        self.assertTrue(is_ecoworthy_0b_name("eco-worthy 02_1234"))
+        self.assertTrue(is_ecoworthy_0b_name("DCHOUSE 12V300Ah"))
+        self.assertFalse(is_ecoworthy_0b_name("ECO-LFP12100"))
+        self.assertFalse(is_ecoworthy_0b_name("JBD-SP04S"))
+        self.assertFalse(is_ecoworthy_0b_name(None))
+
+    def test_decode_real_captured_0b_7808_v2_frames(self):
+        parser = EcoWorthy0BParser(expected_mac="C0:D1:1F:F0:7A:49")
+        f_a1 = parser.feed(OW0B_REAL_A1)
+        f_a2 = parser.feed(OW0B_REAL_A2)
+        self.assertEqual(len(f_a1), 1)
+        self.assertEqual(len(f_a2), 1)
+        self.assertEqual(f_a1[0].version, "v2")
+        self.assertEqual(f_a2[0].version, "v2")
+        self.assertTrue(f_a1[0].crc_valid)
+        self.assertTrue(f_a2[0].crc_valid)
+
+        tel = build_ow0b_telemetry(f_a1[0], f_a2[0], hardware_name="ECO-WORTHY 0B_7808")
+        self.assertAlmostEqual(tel.soc_percent, 42.0)
+        self.assertAlmostEqual(tel.soh_percent, 100.0)
+        self.assertAlmostEqual(tel.voltage_v, 13.29)
+        self.assertAlmostEqual(tel.current_a, -1.2)
+        self.assertAlmostEqual(tel.power_w, round(13.29 * -1.2, 2))
+        self.assertEqual(tel.charge_state, ChargeState.DISCHARGING)
+        self.assertAlmostEqual(tel.nominal_capacity_ah, 314.0)
+        self.assertAlmostEqual(tel.remaining_capacity_ah, 131.88)
+        self.assertFalse(tel.has_fault)
+        self.assertEqual(tel.fault_count, 0)
+        self.assertEqual(tel.cells.cell_count, 4)
+        self.assertEqual(tel.cells.voltages_mv, [3327, 3318, 3328, 3325])
+        self.assertEqual(tel.cells.delta_mv, 10)
+        self.assertEqual(tel.temperatures_c, [8.3, 7.8, 8.0])
+        self.assertAlmostEqual(tel.min_temperature_c, 7.8)
+        self.assertAlmostEqual(tel.max_temperature_c, 8.3)
+        self.assertEqual(tel.hardware_name, "ECO-WORTHY 0B_7808")
+
+    def test_decode_second_real_battery_and_non_mac_host(self):
+        # expected_mac=None simulates hosts like macOS CoreBluetooth returning UUIDs
+        parser = EcoWorthy0BParser(expected_mac=None)
+        f_a1 = parser.feed(OW0B_OTHER_A1)[0]
+        f_a2 = parser.feed(OW0B_OTHER_A2)[0]
+        tel = build_ow0b_telemetry(f_a1, f_a2)
+        self.assertAlmostEqual(tel.soc_percent, 28.0)
+        self.assertAlmostEqual(tel.soh_percent, 100.0)
+        self.assertAlmostEqual(tel.voltage_v, 13.18)
+        self.assertAlmostEqual(tel.current_a, 0.0)
+        self.assertEqual(tel.charge_state, ChargeState.IDLE)
+        self.assertEqual(tel.cells.voltages_mv, [3298, 3296, 3297, 3299])
+        self.assertEqual(tel.temperatures_c, [25.7, 26.2, 26.2])
+
+    def test_decode_v1_8s_faults_and_negative_temps(self):
+        a1_v1 = _build_ow0b_a1(
+            prefix=b"",
+            soc=85,
+            soh=97,
+            voltage_v=26.64,
+            current_a=12.34,  # V1 uses 0.01 A units
+            nominal_ah=200.0,
+            problem_code=0x0005,  # bits 0 and 2 active
+        )
+        a2_v1 = _build_ow0b_a2(
+            prefix=b"",
+            cells_mv=[3330, 3331, 3329, 3332, 3330, 3328, 3331, 3330],
+            temps_c=[-2.5, 1.0],
+        )
+        parser = EcoWorthy0BParser()
+        f_a1 = parser.feed(a1_v1)[0]
+        f_a2 = parser.feed(a2_v1)[0]
+        self.assertEqual(f_a1.version, "v1")
+        self.assertEqual(f_a2.version, "v1")
+
+        tel = build_ow0b_telemetry(f_a1, f_a2)
+        self.assertAlmostEqual(tel.current_a, 12.34)
+        self.assertEqual(tel.charge_state, ChargeState.CHARGING)
+        self.assertEqual(tel.cells.cell_count, 8)
+        self.assertEqual(tel.cells.delta_mv, 4)
+        self.assertEqual(tel.temperatures_c, [-2.5, 1.0])
+        self.assertTrue(tel.has_fault)
+        self.assertEqual(tel.fault_count, 2)
+        self.assertEqual([p.bit for p in tel.active_protections], [0, 2])
+
+    def test_mac_starting_with_0xa1_disambiguated_as_v2(self):
+        mac = "A1:11:22:33:44:55"
+        raw_a1 = _build_ow0b_a1(
+            prefix=bytes.fromhex("a11122334455"),
+            soc=55,
+            soh=100,
+            voltage_v=13.30,
+            current_a=-3.5,
+            nominal_ah=100.0,
+        )
+        parser = EcoWorthy0BParser(expected_mac=mac)
+        frames = parser.feed(raw_a1)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0].version, "v2")
+        main = parse_ow0b_main(frames[0])
+        self.assertAlmostEqual(main["current_a"], -3.5)
+
+    def test_mtu_fragmentation_and_bad_crc_rejection(self):
+        parser = EcoWorthy0BParser(expected_mac="C0:D1:1F:F0:7A:49")
+        parsed = []
+        for idx in range(0, len(OW0B_REAL_A2), 20):
+            parsed.extend(parser.feed(OW0B_REAL_A2[idx : idx + 20]))
+        self.assertEqual(len(parsed), 1)
+        cells, temps = parse_ow0b_cells(parsed[0])
+        self.assertEqual(cells.cell_count, 4)
+        self.assertEqual(temps, [8.3, 7.8, 8.0])
+
+        corrupt = bytearray(OW0B_REAL_A1)
+        corrupt[20] ^= 0xFF
+        bad_frames = parser.feed(bytes(corrupt))
+        self.assertEqual(bad_frames, [])
+        self.assertEqual(parser.checksum_errors, 1)
+
+
+class TestEcoWorthyBleMultiProtocolAndBlueZ(unittest.IsolatedAsyncioTestCase):
+    """Tests for multi-protocol auto-detection, write fallback, validation, and BlueZ lookup."""
+
+    async def test_auto_detect_by_name_skips_jbd_probe(self):
+        transport = Fake0BBleTransport(
+            [OW0B_REAL_A1, OW0B_REAL_A2],
+            device_name="ECO-WORTHY 0B_7808",
+            mtu_chunk_size=20,
+        )
+        prov = EcoWorthyBleProvider(
+            "eco_0b",
+            {
+                "mac_address": "C0:D1:1F:F0:7A:49",
+                "protocol": "auto",
+                "init_wait_s": 0.05,
+                "stream_timeout_s": 1.0,
+                "command_spacing_s": 0,
+            },
+            transport=transport,
+        )
+        tel = await prov.read_telemetry()
+        self.assertAlmostEqual(tel.soc_percent, 42.0)
+        self.assertEqual(tel.cells.voltages_mv, [3327, 3318, 3328, 3325])
+        self.assertEqual(prov.health().details["active_protocol"], "ecoworthy_0b")
+        # Must NOT have sent JBD 0x05 or 0x03 frames
+        for written, _resp in transport.write_calls:
+            self.assertIn(written, OW0B_INIT_COMMANDS)
+
+    async def test_auto_detect_fallback_without_device_name(self):
+        transport = Fake0BBleTransport(
+            [OW0B_OTHER_A1, OW0B_OTHER_A2],
+            device_name=None,
+            fail_write_with_response=True,  # forces fallback to write-without-response (0x52)
+        )
+        prov = EcoWorthyBleProvider(
+            "eco_0b_noname",
+            {
+                "mac_address": "C1:06:0D:2F:54:33",
+                "protocol": "auto",
+                "command_timeout_s": 0.1,
+                "max_retries": 0,
+                "init_wait_s": 0.05,
+                "stream_timeout_s": 1.0,
+                "command_spacing_s": 0,
+            },
+            transport=transport,
+        )
+        tel = await prov.read_telemetry()
+        self.assertAlmostEqual(tel.soc_percent, 28.0)
+        self.assertEqual(tel.cells.delta_mv, 3)
+        self.assertEqual(prov.health().details["active_protocol"], "ecoworthy_0b")
+        # Verify write-with-response was tried and fell back to response=False
+        self.assertTrue(any(resp is True for _, resp in transport.write_calls))
+        self.assertTrue(any(resp is False for _, resp in transport.write_calls))
+
+    async def test_explicit_0b_include_cells_false_and_disconnect_error(self):
+        transport = Fake0BBleTransport([OW0B_REAL_A1], device_name=None)
+        prov = EcoWorthyBleProvider(
+            "eco_0b_nocells",
+            {
+                "mac_address": "C0:D1:1F:F0:7A:49",
+                "protocol": "ecoworthy_0b",
+                "include_cells": False,
+                "init_wait_s": 0.05,
+                "stream_timeout_s": 1.0,
+            },
+            transport=transport,
+        )
+        tel = await prov.read_telemetry()
+        self.assertAlmostEqual(tel.voltage_v, 13.29)
+        self.assertIsNone(tel.cells)
+
+        # Disconnect during init write raises BatteryConnectionError promptly
+        bad_transport = Fake0BBleTransport([], disconnect_on_write=True)
+        prov_dc = EcoWorthyBleProvider(
+            "eco_0b_dc",
+            {
+                "mac_address": "C0:D1:1F:F0:7A:49",
+                "protocol": "ecoworthy_0b",
+                "init_wait_s": 0.05,
+                "stream_timeout_s": 1.0,
+            },
+            transport=bad_transport,
+        )
+        with self.assertRaises(BatteryConnectionError):
+            await prov_dc.read_telemetry()
+
+    async def test_explicit_0b_timeout_when_silent(self):
+        transport = Fake0BBleTransport([], device_name="ECO-WORTHY 0B_7808")
+        prov = EcoWorthyBleProvider(
+            "eco_0b_silent",
+            {
+                "mac_address": "C0:D1:1F:F0:7A:49",
+                "protocol": "ecoworthy_0b",
+                "init_wait_s": 0.05,
+                "stream_timeout_s": 0.15,
+            },
+            transport=transport,
+        )
+        with self.assertRaises(BatteryTimeoutError):
+            await prov.read_telemetry()
+
+    def test_validate_config_protocol_and_adapter(self):
+        issues_ok = EcoWorthyBleProvider.validate_config(
+            {
+                "mac_address": "C0:D1:1F:F0:7A:49",
+                "connection_mode": "persistent",
+                "protocol": "ecoworthy_0b",
+                "adapter": "hci1",
+            }
+        )
+        self.assertEqual(issues_ok, [])
+
+        issues_bad_proto = EcoWorthyBleProvider.validate_config(
+            {"mac_address": "C0:D1:1F:F0:7A:49", "protocol": "unknown_proto"}
+        )
+        self.assertTrue(any(f == "protocol" and lvl == "error" for f, _, lvl in issues_bad_proto))
+
+        issues_bad_adapter = EcoWorthyBleProvider.validate_config(
+            {"mac_address": "C0:D1:1F:F0:7A:49", "adapter": "hci0; rm -rf /"}
+        )
+        self.assertTrue(any(f == "adapter" and lvl == "error" for f, _, lvl in issues_bad_adapter))
+
+    async def test_bleak_transport_uses_scanner_and_adapter_with_fallback(self):
+        import sys
+        import types
+
+        captured: Dict[str, object] = {}
+
+        class FakeChar:
+            def __init__(self, uuid: str, props: List[str]):
+                self.uuid = uuid
+                self.properties = props
+
+        class FakeService:
+            def __init__(self, uuid: str, chars: List[FakeChar]):
+                self.uuid = uuid
+                self.characteristics = chars
+
+        class FakeServices:
+            def __init__(self, services: List[FakeService]):
+                self._services = services
+
+            def get_service(self, uuid: str):
+                for s in self._services:
+                    if s.uuid.lower() == uuid.lower():
+                        return s
+                return None
+
+            def __iter__(self):
+                return iter(self._services)
+
+        class FakeBleDevice:
+            def __init__(self, address: str, name: str):
+                self.address = address
+                self.name = name
+
+        class FakeBleakScanner:
+            next_device = FakeBleDevice("C0:D1:1F:F0:7A:49", "ECO-WORTHY 0B_7808")
+
+            @classmethod
+            async def find_device_by_address(cls, address: str, timeout: float = 8.0, **kwargs):
+                captured["scan_address"] = address
+                captured["scan_kwargs"] = kwargs
+                return cls.next_device
+
+        class FakeBleakClient:
+            def __init__(self, target, timeout=15.0, disconnected_callback=None, **kwargs):
+                captured["client_target"] = target
+                captured["client_kwargs"] = kwargs
+                self.is_connected = False
+                self.services = FakeServices(
+                    [
+                        FakeService(
+                            "0000fff0-0000-1000-8000-00805f9b34fb",
+                            [
+                                FakeChar("0000fff1-0000-1000-8000-00805f9b34fb", ["read", "notify"]),
+                                FakeChar(
+                                    "0000fff2-0000-1000-8000-00805f9b34fb",
+                                    ["read", "write", "write-without-response"],
+                                ),
+                            ],
+                        )
+                    ]
+                )
+
+            async def connect(self):
+                self.is_connected = True
+
+            async def disconnect(self):
+                self.is_connected = False
+
+            async def start_notify(self, char, cb):
+                captured["notify_uuid"] = char.uuid
+
+            async def stop_notify(self, char):
+                pass
+
+            async def write_gatt_char(self, char, data, response=True):
+                captured["write_mode"] = (char.uuid, data, response)
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = FakeBleakClient
+        fake_bleak.BleakScanner = FakeBleakScanner
+
+        prev = sys.modules.get("bleak")
+        sys.modules["bleak"] = fake_bleak
+        try:
+            # 1. Found via scanner -> passes BLEDevice object + adapter="hci1"
+            t1 = BleakBleTransport(
+                "C0:D1:1F:F0:7A:49", adapter="hci1", post_connect_delay_s=0.0
+            )
+            await t1.connect(on_notification=lambda _b: None, on_disconnect=lambda: None)
+            self.assertIsInstance(captured["client_target"], FakeBleDevice)
+            self.assertEqual(t1.device_name, "ECO-WORTHY 0B_7808")
+            self.assertEqual(captured["scan_kwargs"], {"adapter": "hci1"})
+            self.assertEqual(captured["client_kwargs"], {"adapter": "hci1"})
+            await t1.write_with_mode(OW0B_INIT_COMMANDS[0], response=True)
+            self.assertEqual(captured["write_mode"][2], True)
+            await t1.disconnect()
+
+            # 2. Not found by scanner (e.g. already connected via BlueZ add-device) -> falls back to MAC string
+            FakeBleakScanner.next_device = None
+            t2 = BleakBleTransport("C0:D1:1F:F0:7A:49", post_connect_delay_s=0.0)
+            await t2.connect(on_notification=lambda _b: None, on_disconnect=lambda: None)
+            self.assertEqual(captured["client_target"], "C0:D1:1F:F0:7A:49")
+            self.assertEqual(captured["client_kwargs"], {})
+            await t2.disconnect()
+        finally:
+            if prev is None:
+                sys.modules.pop("bleak", None)
+            else:
+                sys.modules["bleak"] = prev
 
 
 if __name__ == "__main__":

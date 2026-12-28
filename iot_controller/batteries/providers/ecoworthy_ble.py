@@ -1,15 +1,19 @@
 """
-Eco-Worthy / JBD Bluetooth Low Energy (BLE) read-only battery monitoring provider.
+Eco-Worthy / JBD / DCHOUSE Bluetooth Low Energy (BLE) read-only battery monitoring provider.
 
 Uses lazy-imported `bleak` so hosts without Bluetooth hardware/libraries continue
-operating gracefully. Supports both persistent connections and on-demand polling
-(connect -> read -> disconnect) to coexist cleanly with mobile apps given JBD BLE's
-single-client exclusivity.
+operating gracefully. Supports:
+- Standard JBD / Xiaoxiang BMS protocol (0xDD 0xA5 ... 0x77)
+- ECO-WORTHY / DCHOUSE '0B' / '02' (BW 02/0B) protocol (0xA1 / 0xA2 + Modbus CRC16, V1 & V2)
+- Automatic protocol detection (`protocol: "auto"`)
+- Both persistent connections and on-demand polling (connect -> read -> disconnect)
+- Serialized BLE discovery (`_BLE_SCAN_LOCK`) and optional Linux adapter selection (`hci0`/`hci1`)
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -32,6 +36,15 @@ from batteries.providers.base import (
     BatteryProtocolError,
     BatteryProviderError,
     BatteryTimeoutError,
+)
+from batteries.providers.ecoworthy_0b_codec import (
+    CMD_CELLS as OW0B_CMD_CELLS,
+    CMD_MAIN as OW0B_CMD_MAIN,
+    INIT_COMMANDS as OW0B_INIT_COMMANDS,
+    EcoWorthy0BFrame,
+    EcoWorthy0BParser,
+    build_telemetry as build_ow0b_telemetry,
+    is_ecoworthy_0b_name,
 )
 from batteries.providers.jbd_codec import (
     CMD_BASIC_INFO,
@@ -56,7 +69,10 @@ from utils.logging import get_logger
 NotificationCallback = Callable[[bytes], None]
 DisconnectCallback = Callable[[], None]
 
-# Global lock to avoid concurrent BLE discovery calls contending for the host adapter
+VALID_PROTOCOLS = ("auto", "jbd", "ecoworthy_0b")
+ADAPTER_NAME_REGEX = re.compile(r"^[A-Za-z0-9:_-]{1,32}$")
+
+# Global lock to avoid concurrent BLE discovery/connect scans contending for the host adapter
 _BLE_SCAN_LOCK = asyncio.Lock()
 
 
@@ -88,18 +104,22 @@ class BleTransport(Protocol):
 
 
 class BleakBleTransport:
-    """BLE transport backed by `bleak` with Eco-Worthy APK v2.5.7 GATT discovery order."""
+    """BLE transport backed by `bleak` with Eco-Worthy APK v2.5.7 GATT discovery order and BlueZ hardening."""
 
     def __init__(
         self,
         mac_address: str,
         *,
         connect_timeout_s: float = 15.0,
+        scan_timeout_s: float = 8.0,
+        adapter: Optional[str] = None,
         prefer_write_without_response: bool = True,
         post_connect_delay_s: float = 0.2,
     ) -> None:
         self.mac_address = mac_address
         self.connect_timeout_s = connect_timeout_s
+        self.scan_timeout_s = scan_timeout_s
+        self.adapter = adapter.strip() if adapter and adapter.strip() else None
         self.prefer_write_without_response = prefer_write_without_response
         self.post_connect_delay_s = post_connect_delay_s
 
@@ -107,6 +127,7 @@ class BleakBleTransport:
         self._notify_char: Any = None
         self._write_char: Any = None
         self._use_without_response: Optional[bool] = None
+        self._device_name: Optional[str] = None
         self._logger = get_logger("BleakBleTransport")
 
     @property
@@ -125,6 +146,10 @@ class BleakBleTransport:
     def write_without_response(self) -> Optional[bool]:
         return self._use_without_response
 
+    @property
+    def device_name(self) -> Optional[str]:
+        return self._device_name
+
     async def connect(
         self,
         *,
@@ -135,7 +160,7 @@ class BleakBleTransport:
             return
 
         try:
-            from bleak import BleakClient
+            from bleak import BleakClient, BleakScanner
         except ImportError as exc:
             raise BatteryConnectionError(
                 "La librería 'bleak' no está instalada en el entorno Python. Instálala con: pip install bleak"
@@ -145,18 +170,47 @@ class BleakBleTransport:
             self._logger.warning(f"BLE disconnection detected for {self.mac_address}")
             on_disconnect()
 
-        client = BleakClient(
-            self.mac_address,
-            timeout=self.connect_timeout_s,
-            disconnected_callback=_handle_disconnect,
-        )
+        # Resolve BLEDevice under the shared scan lock so BlueZ preserves the address type
+        # (e.g. LE Random Static) and concurrent scans/connects do not contend for hci0.
+        # Falls back to the raw MAC string when the device is already cached/connected in
+        # BlueZ (e.g. via `mgmt add-device -a 2 -t 2`) and is no longer advertising.
+        target: Any = self.mac_address
+        backend_kwargs: Dict[str, Any] = {}
+        if self.adapter:
+            backend_kwargs["adapter"] = self.adapter
 
-        try:
-            await client.connect()
-        except Exception as exc:
-            raise BatteryConnectionError(
-                f"No se pudo conectar vía BLE a {self.mac_address}: {exc}"
-            ) from exc
+        scan_timeout = max(1.0, min(self.scan_timeout_s, self.connect_timeout_s))
+        async with _BLE_SCAN_LOCK:
+            try:
+                found = await BleakScanner.find_device_by_address(
+                    self.mac_address,
+                    timeout=scan_timeout,
+                    **backend_kwargs,
+                )
+                if found is not None:
+                    target = found
+                    self._device_name = getattr(found, "name", None) or self._device_name
+            except Exception as exc:
+                self._logger.debug(
+                    f"Pre-connect BLE lookup failed for {self.mac_address}, falling back to direct connect: {exc}"
+                )
+
+            client = BleakClient(
+                target,
+                timeout=self.connect_timeout_s,
+                disconnected_callback=_handle_disconnect,
+                **backend_kwargs,
+            )
+
+            try:
+                await client.connect()
+            except Exception as exc:
+                with suppress(Exception):
+                    if client.is_connected:
+                        await client.disconnect()
+                raise BatteryConnectionError(
+                    f"No se pudo conectar vía BLE a {self.mac_address}: {exc}"
+                ) from exc
 
         if not client.is_connected:
             raise BatteryConnectionError(f"Conexión BLE fallida con {self.mac_address}")
@@ -201,12 +255,15 @@ class BleakBleTransport:
                 await client.disconnect()
 
     async def write(self, data: bytes) -> None:
+        use_response = not bool(self._use_without_response)
+        await self.write_with_mode(data, response=use_response)
+
+    async def write_with_mode(self, data: bytes, *, response: bool) -> None:
         if not self.is_connected or self._client is None or self._write_char is None:
             raise BatteryConnectionError(f"La batería {self.mac_address} no está conectada")
 
-        use_response = not bool(self._use_without_response)
         try:
-            await self._client.write_gatt_char(self._write_char, data, response=use_response)
+            await self._client.write_gatt_char(self._write_char, data, response=response)
         except Exception as exc:
             raise BatteryConnectionError(
                 f"Error enviando consulta BLE a {self.mac_address}: {exc}"
@@ -293,7 +350,7 @@ class BleakBleTransport:
 
 
 class EcoWorthyBleProvider(BaseBatteryProvider):
-    """Read-only Eco-Worthy / JBD BLE battery provider."""
+    """Read-only Eco-Worthy / DCHOUSE / JBD BLE battery provider."""
 
     def __init__(
         self,
@@ -305,10 +362,14 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
         super().__init__(battery_id, config)
         raw_mac = str(self.config.get("mac_address", "")).strip()
         self.mac_address = normalize_mac_address(raw_mac) if raw_mac else ""
+        self.protocol: str = str(self.config.get("protocol", "auto")).lower().strip() or "auto"
         self.connection_mode: str = str(self.config.get("connection_mode", "persistent")).lower().strip()
+        self.adapter: Optional[str] = str(self.config.get("adapter") or "").strip() or None
         self.include_cells: bool = bool(self.config.get("include_cells", True))
         self.connect_timeout_s: float = float(self.config.get("connect_timeout_s", 15.0))
         self.command_timeout_s: float = float(self.config.get("command_timeout_s", 3.0))
+        self.stream_timeout_s: float = float(self.config.get("stream_timeout_s", 8.0))
+        self.init_wait_s: float = float(self.config.get("init_wait_s", 1.0))
         self.max_retries: int = int(self.config.get("max_retries", 1))
         self.command_spacing_s: float = float(self.config.get("command_spacing_s", 0.05))
         self.strict_checksum: bool = bool(self.config.get("strict_checksum", True))
@@ -316,10 +377,25 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
         self._transport: BleTransport = transport or BleakBleTransport(
             self.mac_address,
             connect_timeout_s=self.connect_timeout_s,
+            adapter=self.adapter,
             prefer_write_without_response=True,
             post_connect_delay_s=0.2,
         )
+
+        # JBD parser state
         self._parser = JbdFrameParser(strict_checksum=self.strict_checksum)
+        # ECO-WORTHY 0B/02 (BW 02/0B) parser state
+        self._ow_parser = EcoWorthy0BParser(
+            expected_mac=self.mac_address or None,
+            strict_checksum=self.strict_checksum,
+        )
+        self._ow_main_frame: Optional[EcoWorthy0BFrame] = None
+        self._ow_cells_frame: Optional[EcoWorthy0BFrame] = None
+        self._ow_event: Optional[asyncio.Event] = None
+
+        self._active_protocol: Optional[str] = None if self.protocol == "auto" else self.protocol
+        self._rx_protocol: Optional[str] = self._active_protocol
+
         self._io_lock = asyncio.Lock()
         self._connect_lock = asyncio.Lock()
 
@@ -336,10 +412,11 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
     def metadata(cls) -> BatteryProviderMeta:
         return BatteryProviderMeta(
             id="ecoworthy_ble",
-            name="Eco-Worthy / JBD BMS (Bluetooth LE)",
+            name="Eco-Worthy / DCHOUSE / JBD BMS (Bluetooth LE)",
             description=(
                 "Monitorización 100 % local por Bluetooth Low Energy compatible con baterías Eco-Worthy "
-                "LiFePO4 y cualquier BMS basado en protocolo JBD (Xiaoxiang / Overkill Solar / LionTron)."
+                "LiFePO4 (tanto protocolo JBD como serie 0B/02 BW02/0B), DCHOUSE y cualquier BMS JBD "
+                "(Xiaoxiang / Overkill Solar / LionTron)."
             ),
             transport="ble",
             capabilities=BatteryProviderCapabilities(
@@ -360,6 +437,31 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
                     description="MAC BLE de la batería (ej. C0:D1:1F:F0:7A:49 o 12 hexadecimales del QR).",
                 ),
                 ProviderConfigField(
+                    id="protocol",
+                    label="Protocolo BMS",
+                    type="select",
+                    required=False,
+                    default="auto",
+                    options=[
+                        ProviderFieldOption(
+                            value="auto",
+                            label="Automático (detecta JBD o Eco-Worthy 0B/02)",
+                        ),
+                        ProviderFieldOption(
+                            value="jbd",
+                            label="JBD / Xiaoxiang (tramas DD A5 ... 77)",
+                        ),
+                        ProviderFieldOption(
+                            value="ecoworthy_0b",
+                            label="Eco-Worthy / DCHOUSE 0B/02 (tramas A1/A2 Modbus CRC16)",
+                        ),
+                    ],
+                    description=(
+                        "Usa 'Automático' si no sabes qué familia de BMS lleva tu batería. "
+                        "Puedes fijarlo manualmente para acelerar la primera lectura."
+                    ),
+                ),
+                ProviderConfigField(
                     id="connection_mode",
                     label="Modo de conexión BLE",
                     type="select",
@@ -376,13 +478,21 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
                         ),
                     ],
                     description=(
-                        "Los BMS JBD solo admiten 1 conexión BLE simultánea. Usa 'Bajo demanda' si también "
+                        "Los BMS BLE solo admiten 1 conexión simultánea. Usa 'Bajo demanda' si también "
                         "quieres consultar la batería desde la app móvil oficial."
                     ),
                 ),
                 ProviderConfigField(
+                    id="adapter",
+                    label="Adaptador Bluetooth (opcional)",
+                    type="string",
+                    required=False,
+                    placeholder="hci0",
+                    description="Opcional en Linux (ej. hci1 si usas un dongle USB Bluetooth externo).",
+                ),
+                ProviderConfigField(
                     id="include_cells",
-                    label="Leer voltajes individuales por celda (0x04)",
+                    label="Leer voltajes individuales por celda",
                     type="boolean",
                     required=False,
                     default=True,
@@ -422,11 +532,29 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
             except BatteryConfigurationError as exc:
                 issues.append(("mac_address", str(exc), "error"))
 
+        protocol = str(cfg.get("protocol", "auto")).lower().strip() or "auto"
+        if protocol not in VALID_PROTOCOLS:
+            issues.append(
+                (
+                    "protocol",
+                    f"Protocolo '{protocol}' inválido. Usa 'auto', 'jbd' o 'ecoworthy_0b'.",
+                    "error",
+                )
+            )
+
         mode = str(cfg.get("connection_mode", "persistent")).lower().strip()
         if mode not in ("persistent", "on_demand"):
             issues.append(
                 ("connection_mode", f"Modo '{mode}' inválido. Usa 'persistent' o 'on_demand'.", "error")
             )
+
+        adapter = cfg.get("adapter")
+        if adapter is not None and str(adapter).strip():
+            cleaned = str(adapter).strip()
+            if not ADAPTER_NAME_REGEX.match(cleaned):
+                issues.append(
+                    ("adapter", f"Nombre de adaptador inválido: '{cleaned}'. Ejemplo: hci0 o hci1.", "error")
+                )
         return issues
 
     @classmethod
@@ -434,8 +562,9 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
         cls,
         timeout_s: float = 5.0,
         name_filter: Optional[str] = None,
+        adapter: Optional[str] = None,
     ) -> List[DiscoveredBatteryDevice]:
-        """Scan nearby BLE devices, prioritizing known Eco-Worthy/JBD OUIs and service UUIDs."""
+        """Scan nearby BLE devices, prioritizing known Eco-Worthy/DCHOUSE/JBD OUIs, names, and UUIDs."""
         try:
             from bleak import BleakScanner
         except ImportError as exc:
@@ -444,9 +573,13 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
             ) from exc
 
         bounded_timeout = max(1.0, min(float(timeout_s), 15.0))
+        scan_kwargs: Dict[str, Any] = {"timeout": bounded_timeout, "return_adv": True}
+        if adapter and adapter.strip():
+            scan_kwargs["adapter"] = adapter.strip()
+
         async with _BLE_SCAN_LOCK:
             try:
-                discovered = await BleakScanner.discover(timeout=bounded_timeout, return_adv=True)
+                discovered = await BleakScanner.discover(**scan_kwargs)
             except Exception as exc:
                 raise BatteryConnectionError(
                     f"Error ejecutando escaneo Bluetooth BLE (verifica que el adaptador esté activo): {exc}"
@@ -466,7 +599,10 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
 
             vendor_hint: Optional[str] = None
             is_known = False
-            if any(addr.startswith(prefix) for prefix in KNOWN_ECOWORTHY_MAC_PREFIXES):
+            if is_ecoworthy_0b_name(name):
+                is_known = True
+                vendor_hint = "Eco-Worthy 0B/02 / DCHOUSE"
+            elif any(addr.startswith(prefix) for prefix in KNOWN_ECOWORTHY_MAC_PREFIXES):
                 is_known = True
                 vendor_hint = "Eco-Worthy / JBD OUI"
             elif name and any(name.upper().startswith(p) for p in KNOWN_NAME_PREFIXES):
@@ -474,7 +610,7 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
                 vendor_hint = "Eco-Worthy / JBD Name"
             elif any(u in known_uuids_lower for u in uuids):
                 is_known = True
-                vendor_hint = "JBD GATT Service"
+                vendor_hint = "JBD / Eco-Worthy GATT Service"
 
             results.append(
                 DiscoveredBatteryDevice(
@@ -497,6 +633,16 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
     def is_connected(self) -> bool:
         return self._transport.is_connected
 
+    def _detected_device_name(self) -> Optional[str]:
+        return getattr(self._transport, "device_name", None)
+
+    def _should_prefer_0b(self) -> bool:
+        if self._active_protocol == "ecoworthy_0b":
+            return True
+        if self._active_protocol == "jbd":
+            return False
+        return is_ecoworthy_0b_name(self._detected_device_name())
+
     async def connect(self) -> None:
         if not self.mac_address:
             raise BatteryConfigurationError("mac_address es obligatorio para ecoworthy_ble")
@@ -505,6 +651,9 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
             if self._transport.is_connected:
                 return
             self._parser.reset()
+            self._ow_parser.reset()
+            self._ow_main_frame = None
+            self._ow_cells_frame = None
             await self._transport.connect(
                 on_notification=self._on_notification,
                 on_disconnect=self._on_disconnect,
@@ -512,19 +661,37 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
             self._last_error = None
             self._consecutive_errors = 0
 
-        if self._hardware_name is None:
+        dev_name = self._detected_device_name()
+        if dev_name and self._hardware_name is None and is_ecoworthy_0b_name(dev_name):
+            self._hardware_name = dev_name
+
+        # Only query JBD 0x05 during connect when JBD is explicitly selected or already detected;
+        # avoid sending JBD frames to ECO-WORTHY 0B/02 batteries that don't speak JBD.
+        if self._hardware_name is None and not self._should_prefer_0b():
+            prev_rx = self._rx_protocol
+            self._rx_protocol = "jbd"
             try:
                 frame = await self._execute_command(CMD_HARDWARE_NAME, expected_register=REG_HARDWARE_NAME)
                 if frame.status == 0x00:
                     self._hardware_name = parse_hardware_name(frame.payload) or None
+                    if self._active_protocol is None:
+                        self._active_protocol = "jbd"
             except BatteryProviderError:
-                # Some JBD firmwares omit 0x05; non-fatal
+                # Some JBD firmwares omit 0x05, or this device may be an ECO-WORTHY 0B/02 pack.
                 pass
+            finally:
+                if self._active_protocol is not None:
+                    self._rx_protocol = self._active_protocol
+                else:
+                    self._rx_protocol = prev_rx
 
     async def disconnect(self) -> None:
         async with self._connect_lock:
             self._fail_pending(BatteryConnectionError("Conexión BLE cerrada"))
             self._parser.reset()
+            self._ow_parser.reset()
+            self._ow_main_frame = None
+            self._ow_cells_frame = None
             await self._transport.disconnect()
 
     async def read_telemetry(self) -> BatteryTelemetry:
@@ -533,28 +700,13 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
             if not self._transport.is_connected:
                 await self.connect()
 
-            basic_frame = await self._execute_command(CMD_BASIC_INFO, expected_register=REG_BASIC_INFO)
-            if basic_frame.status != 0x00:
-                raise BatteryProtocolError(
-                    f"El BMS rechazó la lectura 0x03 (status=0x{basic_frame.status:02X})"
-                )
+            if self._active_protocol == "ecoworthy_0b":
+                telemetry = await self._read_ow0b_telemetry(timeout_s=self.stream_timeout_s)
+            elif self._active_protocol == "jbd":
+                telemetry = await self._read_jbd_telemetry()
+            else:
+                telemetry = await self._read_auto_telemetry()
 
-            cells: Optional[BatteryCellMetrics] = None
-            if self.include_cells:
-                try:
-                    cell_frame = await self._execute_command(
-                        CMD_CELL_VOLTAGES, expected_register=REG_CELL_VOLTAGES
-                    )
-                    if cell_frame.status == 0x00:
-                        cells = parse_cell_voltages(cell_frame.payload)
-                except BatteryProviderError as exc:
-                    self._logger.debug(f"Lectura de celdas 0x04 omitida temporalmente: {exc}")
-
-            telemetry = parse_basic_info(
-                basic_frame.payload,
-                cells=cells,
-                hardware_name=self._hardware_name,
-            )
             self._last_read_at = time.time()
             self._last_error = None
             self._consecutive_errors = 0
@@ -568,16 +720,156 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
                 with suppress(Exception):
                     await self.disconnect()
 
+    async def _read_auto_telemetry(self) -> BatteryTelemetry:
+        order = ("ecoworthy_0b", "jbd") if self._should_prefer_0b() else ("jbd", "ecoworthy_0b")
+        last_timeout: Optional[BatteryTimeoutError] = None
+
+        for proto in order:
+            try:
+                if proto == "ecoworthy_0b":
+                    # Bound auto-probe timeout relative to command_timeout_s so JBD drop tests fail fast
+                    # while real 0B/02 packs still have ample time (default 3s * 2 = 6s).
+                    probe_timeout = min(self.stream_timeout_s, max(self.command_timeout_s * 2.0, 0.2))
+                    telemetry = await self._read_ow0b_telemetry(timeout_s=probe_timeout)
+                else:
+                    telemetry = await self._read_jbd_telemetry()
+                self._active_protocol = proto
+                self._rx_protocol = proto
+                self._logger.info(f"Detected BLE BMS protocol '{proto}' for {self.mac_address}")
+                return telemetry
+            except BatteryTimeoutError as exc:
+                last_timeout = exc
+                if not self._transport.is_connected:
+                    raise
+                self._logger.debug(
+                    f"Protocol probe '{proto}' timed out for {self.mac_address}; trying fallback if available."
+                )
+
+        assert last_timeout is not None
+        raise last_timeout
+
+    async def _read_jbd_telemetry(self) -> BatteryTelemetry:
+        self._rx_protocol = "jbd"
+        basic_frame = await self._execute_command(CMD_BASIC_INFO, expected_register=REG_BASIC_INFO)
+        if basic_frame.status != 0x00:
+            raise BatteryProtocolError(
+                f"El BMS rechazó la lectura 0x03 (status=0x{basic_frame.status:02X})"
+            )
+
+        cells: Optional[BatteryCellMetrics] = None
+        if self.include_cells:
+            try:
+                cell_frame = await self._execute_command(
+                    CMD_CELL_VOLTAGES, expected_register=REG_CELL_VOLTAGES
+                )
+                if cell_frame.status == 0x00:
+                    cells = parse_cell_voltages(cell_frame.payload)
+            except BatteryProviderError as exc:
+                self._logger.debug(f"Lectura de celdas 0x04 omitida temporalmente: {exc}")
+
+        return parse_basic_info(
+            basic_frame.payload,
+            cells=cells,
+            hardware_name=self._hardware_name,
+        )
+
+    def _ow0b_has_required_frames(self) -> bool:
+        if self._ow_main_frame is None:
+            return False
+        if self.include_cells and self._ow_cells_frame is None:
+            return False
+        return True
+
+    async def _write_init_command(self, cmd: bytes) -> None:
+        write_with_mode = getattr(self._transport, "write_with_mode", None)
+        if callable(write_with_mode):
+            try:
+                await write_with_mode(cmd, response=True)
+                return
+            except BatteryConnectionError:
+                if not self._transport.is_connected:
+                    raise
+                await write_with_mode(cmd, response=False)
+                return
+        await self._transport.write(cmd)
+
+    async def _read_ow0b_telemetry(self, *, timeout_s: float) -> BatteryTelemetry:
+        async with self._io_lock:
+            if not self._transport.is_connected:
+                raise BatteryConnectionError(f"La batería {self.mac_address} no está conectada")
+
+            self._rx_protocol = "ecoworthy_0b"
+            self._ow_parser.reset()
+            self._ow_main_frame = None
+            self._ow_cells_frame = None
+            event = asyncio.Event()
+            self._ow_event = event
+
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + max(0.1, timeout_s)
+            per_cmd_wait = min(self.init_wait_s, max(0.05, timeout_s / max(1, len(OW0B_INIT_COMMANDS))))
+
+            try:
+                # Try init commands sequentially; break early as soon as required frames arrive
+                last_write_exc: Optional[Exception] = None
+                wrote_any = False
+                for cmd in OW0B_INIT_COMMANDS:
+                    if not self._transport.is_connected:
+                        raise BatteryConnectionError(f"La batería {self.mac_address} no está conectada")
+                    try:
+                        await self._write_init_command(cmd)
+                        wrote_any = True
+                    except BatteryConnectionError as exc:
+                        last_write_exc = exc
+                        if not self._transport.is_connected:
+                            raise
+                        continue
+
+                    wait_left = min(per_cmd_wait, max(0.0, deadline - loop.time()))
+                    if wait_left > 0:
+                        with suppress(asyncio.TimeoutError):
+                            await asyncio.wait_for(event.wait(), timeout=wait_left)
+                    if self._ow0b_has_required_frames():
+                        break
+
+                if not wrote_any and last_write_exc is not None:
+                    raise last_write_exc
+
+                remaining = deadline - loop.time()
+                if not self._ow0b_has_required_frames() and remaining > 0:
+                    with suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(event.wait(), timeout=remaining)
+
+                if not self._transport.is_connected:
+                    raise BatteryConnectionError(f"Se perdió la conexión BLE con {self.mac_address}")
+
+                if self._ow_main_frame is None:
+                    raise BatteryTimeoutError(
+                        f"Timeout ({timeout_s:.1f}s) esperando trama 0xA1 (ECO-WORTHY 0B/02) "
+                        f"en {self.mac_address}"
+                    )
+
+                return build_ow0b_telemetry(
+                    self._ow_main_frame,
+                    self._ow_cells_frame if self.include_cells else None,
+                    hardware_name=self._hardware_name or self._detected_device_name(),
+                )
+            finally:
+                self._ow_event = None
+
     def health(self) -> BatteryHealth:
         return BatteryHealth(
             connected=self._transport.is_connected,
             last_read_at=self._last_read_at,
             last_error=self._last_error,
             consecutive_errors=self._consecutive_errors,
-            frames_received=self._parser.frames_parsed,
-            checksum_errors=self._parser.checksum_errors,
+            frames_received=self._parser.frames_parsed + self._ow_parser.frames_parsed,
+            checksum_errors=self._parser.checksum_errors + self._ow_parser.checksum_errors,
             details={
                 "mac_address": self.mac_address,
+                "protocol": self.protocol,
+                "active_protocol": self._active_protocol,
+                "adapter": self.adapter,
                 "connection_mode": self.connection_mode,
                 "notify_char_uuid": self._transport.notify_char_uuid,
                 "write_char_uuid": self._transport.write_char_uuid,
@@ -634,8 +926,19 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
                 self._pending_future = None
 
     def _on_notification(self, data: bytes) -> None:
-        frames = self._parser.feed(data)
-        for frame in frames:
+        if self._rx_protocol == "ecoworthy_0b":
+            frames = self._ow_parser.feed(data)
+            for frame in frames:
+                if frame.command == OW0B_CMD_MAIN:
+                    self._ow_main_frame = frame
+                elif frame.command == OW0B_CMD_CELLS:
+                    self._ow_cells_frame = frame
+            if self._ow_event is not None and self._ow0b_has_required_frames():
+                self._ow_event.set()
+            return
+
+        frames_jbd = self._parser.feed(data)
+        for frame in frames_jbd:
             fut = self._pending_future
             if (
                 fut is not None
@@ -645,7 +948,10 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
                 fut.set_result(frame)
 
     def _on_disconnect(self) -> None:
-        self._fail_pending(BatteryConnectionError(f"Se perdió la conexión BLE con {self.mac_address}"))
+        exc = BatteryConnectionError(f"Se perdió la conexión BLE con {self.mac_address}")
+        self._fail_pending(exc)
+        if self._ow_event is not None:
+            self._ow_event.set()
 
     def _fail_pending(self, exc: Exception) -> None:
         fut = self._pending_future
