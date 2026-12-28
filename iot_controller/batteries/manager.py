@@ -19,7 +19,11 @@ from batteries.models import (
     BatteryTelemetry,
     DiscoveredBatteryDevice,
 )
-from batteries.providers.base import BaseBatteryProvider, BatteryProviderError
+from batteries.providers.base import (
+    BaseBatteryProvider,
+    BatteryConfigurationError,
+    BatteryProviderError,
+)
 from batteries.registry import BATTERY_PROVIDER_REGISTRY, BatteryProviderRegistry
 from core.event_bus import EventBus
 from utils.logging import get_logger
@@ -92,6 +96,9 @@ class ManagedBattery:
         self.last_timestamp_utc: Optional[datetime] = None
         self.last_fault_state: bool = False
         self.poll_task: Optional[asyncio.Task[None]] = None
+        self.poll_lock: asyncio.Lock = asyncio.Lock()
+        self.disconnected_since: Optional[float] = None
+        self.last_published_status: Optional[BatteryStatus] = None
 
     def snapshot(self) -> BatterySnapshot:
         return BatterySnapshot(
@@ -211,7 +218,8 @@ class BatteryManager:
         bat = self._batteries.get(battery_id)
         if not bat:
             raise KeyError(f"Battery '{battery_id}' not found")
-        await self._poll_once(bat)
+        async with bat.poll_lock:
+            await self._poll_once(bat)
         return bat.snapshot()
 
     async def reconnect_battery(self, battery_id: str) -> BatterySnapshot:
@@ -219,10 +227,11 @@ class BatteryManager:
         bat = self._batteries.get(battery_id)
         if not bat:
             raise KeyError(f"Battery '{battery_id}' not found")
-        with suppress(Exception):
-            await bat.provider.disconnect()
-        bat.status = BatteryStatus.RECONNECTING
-        await self._poll_once(bat)
+        async with bat.poll_lock:
+            with suppress(Exception):
+                await bat.provider.disconnect()
+            bat.status = BatteryStatus.RECONNECTING
+            await self._poll_once(bat)
         return bat.snapshot()
 
     async def discover(
@@ -266,7 +275,6 @@ class BatteryManager:
         }
 
     async def _poll_once(self, bat: ManagedBattery) -> None:
-        prev_status = bat.status
         try:
             telemetry = await bat.provider.read_telemetry()
             now_ts = time.time()
@@ -277,11 +285,20 @@ class BatteryManager:
             bat.last_timestamp_utc = now_utc
             bat.status = BatteryStatus.CONNECTED
 
-            if prev_status != BatteryStatus.CONNECTED:
+            if bat.last_published_status != BatteryStatus.CONNECTED:
+                payload: Dict[str, Any] = {
+                    "battery_id": bat.id,
+                    "status": bat.status.value,
+                    "provider": bat.provider_id,
+                }
+                if bat.disconnected_since is not None:
+                    payload["downtime_s"] = round(max(0.0, now_ts - bat.disconnected_since), 1)
+                bat.disconnected_since = None
+                bat.last_published_status = BatteryStatus.CONNECTED
                 await self.event_bus.publish(
                     topic="battery.status_changed",
                     sender=bat.id,
-                    payload={"battery_id": bat.id, "status": bat.status.value, "provider": bat.provider_id},
+                    payload=payload,
                 )
 
             if self.log_readings:
@@ -329,8 +346,12 @@ class BatteryManager:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            error_msg = str(exc).strip() or type(exc).__name__
             bat.status = BatteryStatus.ERROR if isinstance(exc, BatteryProviderError) else BatteryStatus.DISCONNECTED
-            if prev_status != bat.status:
+            if bat.last_published_status != bat.status:
+                if bat.disconnected_since is None:
+                    bat.disconnected_since = time.time()
+                bat.last_published_status = bat.status
                 await self.event_bus.publish(
                     topic="battery.status_changed",
                     sender=bat.id,
@@ -338,7 +359,7 @@ class BatteryManager:
                         "battery_id": bat.id,
                         "status": bat.status.value,
                         "provider": bat.provider_id,
-                        "error": str(exc),
+                        "error": error_msg,
                     },
                 )
             raise
@@ -351,7 +372,16 @@ class BatteryManager:
         while self._running and bat.enabled:
             loop_start = time.monotonic()
             try:
-                await self._poll_once(bat)
+                async with bat.poll_lock:
+                    try:
+                        await self._poll_once(bat)
+                    except Exception as exc:
+                        # Reset transport atomically under the same lock so a concurrent
+                        # reconnect_battery() cannot be disconnected right after succeeding.
+                        if not isinstance(exc, (asyncio.CancelledError, BatteryConfigurationError)):
+                            with suppress(Exception):
+                                await bat.provider.disconnect()
+                        raise
                 attempt = 0
                 elapsed = time.monotonic() - loop_start
                 sleep_s = max(0.5, bat.poll_interval - elapsed)
@@ -359,11 +389,12 @@ class BatteryManager:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                error_msg = str(exc).strip() or type(exc).__name__
                 delay = self.BACKOFF_STEPS_S[min(attempt, len(self.BACKOFF_STEPS_S) - 1)]
                 attempt += 1
                 bat.status = BatteryStatus.RECONNECTING
                 self._logger.warning(
-                    f"Battery '{bat.id}' poll failed ({exc}). Retrying in {delay:.1f}s..."
+                    f"Battery '{bat.id}' poll failed ({error_msg}). Retrying in {delay:.1f}s..."
                 )
                 try:
                     await asyncio.sleep(delay)

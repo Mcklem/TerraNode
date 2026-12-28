@@ -1374,6 +1374,133 @@ class TestEcoWorthyBleMultiProtocolAndBlueZ(unittest.IsolatedAsyncioTestCase):
             else:
                 sys.modules["bleak"] = prev
 
+    async def test_timeout_error_message_and_persistent_transport_reset(self):
+        import sys
+        import types
+
+        # 1. TimeoutError with empty str() produces readable "TimeoutError" message
+        class TimeoutBleakScanner:
+            @classmethod
+            async def find_device_by_address(cls, address: str, timeout: float = 8.0, **kwargs):
+                return None
+
+        class TimeoutBleakClient:
+            def __init__(self, target, timeout=15.0, disconnected_callback=None, **kwargs):
+                self.is_connected = False
+
+            async def connect(self):
+                raise asyncio.TimeoutError()
+
+            async def disconnect(self):
+                self.is_connected = False
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = TimeoutBleakClient
+        fake_bleak.BleakScanner = TimeoutBleakScanner
+        prev = sys.modules.get("bleak")
+        sys.modules["bleak"] = fake_bleak
+        try:
+            transport = BleakBleTransport("C0:D1:1F:F0:7A:49", post_connect_delay_s=0.0)
+            with self.assertRaises(BatteryConnectionError) as ctx:
+                await transport.connect(on_notification=lambda _b: None, on_disconnect=lambda: None)
+            self.assertIn("TimeoutError", str(ctx.exception))
+            self.assertFalse(str(ctx.exception).rstrip().endswith(":"))
+        finally:
+            if prev is None:
+                sys.modules.pop("bleak", None)
+            else:
+                sys.modules["bleak"] = prev
+
+        # 2. In persistent mode, a timeout/connection error tears down the transport
+        #    so the next poll builds a fresh link instead of staying stuck on a zombie handle.
+        silent_transport = Fake0BBleTransport([], device_name="ECO-WORTHY 0B_7808")
+        prov = EcoWorthyBleProvider(
+            "eco_zombie",
+            {
+                "mac_address": "C0:D1:1F:F0:7A:49",
+                "protocol": "ecoworthy_0b",
+                "connection_mode": "persistent",
+                "init_wait_s": 0.03,
+                "stream_timeout_s": 0.1,
+            },
+            transport=silent_transport,
+        )
+        with self.assertRaises(BatteryTimeoutError):
+            await prov.read_telemetry()
+        self.assertEqual(silent_transport.disconnect_count, 1)
+        self.assertFalse(silent_transport.is_connected)
+
+    async def test_manager_deduplicates_status_events_resets_and_tracks_downtime(self):
+        class FlakyProvider:
+            def __init__(self):
+                self.fail_remaining = 2
+                self.disconnect_calls = 0
+                self.active_calls = 0
+                self.max_concurrent = 0
+                self.connected = False
+
+            def metadata(self):
+                return EcoWorthyBleProvider.metadata()
+
+            def health(self):
+                from batteries.models import BatteryHealth
+                return BatteryHealth(connected=self.connected)
+
+            async def disconnect(self):
+                self.disconnect_calls += 1
+                self.connected = False
+
+            async def read_telemetry(self):
+                self.active_calls += 1
+                self.max_concurrent = max(self.max_concurrent, self.active_calls)
+                try:
+                    await asyncio.sleep(0.02)
+                    if self.fail_remaining > 0:
+                        self.fail_remaining -= 1
+                        raise BatteryConnectionError("Simulated link drop")
+                    self.connected = True
+                    return build_ow0b_telemetry(
+                        EcoWorthy0BParser(expected_mac="C0:D1:1F:F0:7A:49").feed(OW0B_REAL_A1)[0],
+                        EcoWorthy0BParser(expected_mac="C0:D1:1F:F0:7A:49").feed(OW0B_REAL_A2)[0],
+                    )
+                finally:
+                    self.active_calls -= 1
+
+        bus = EventBus()
+        status_events = []
+        bus.subscribe("battery.status_changed", lambda evt: status_events.append(evt.payload))
+
+        mgr = BatteryManager(bus)
+        mgr.BACKOFF_STEPS_S = (0.02, 0.02)
+        flaky = FlakyProvider()
+        managed = ManagedBattery("flaky_01", "Flaky", "ecoworthy_ble", flaky, enabled=True, poll_interval=10)
+        mgr.register_instance(managed)
+
+        # Start background loop: 2 failures -> 1 recovery
+        await mgr.start_all()
+        await asyncio.sleep(0.5)
+        await mgr.stop_all()
+
+        # Exactly 2 status_changed events: one ERROR (no duplicate spam!), one CONNECTED with downtime_s
+        self.assertEqual([e["status"] for e in status_events], ["ERROR", "CONNECTED"])
+        self.assertIn("Simulated link drop", status_events[0]["error"])
+        self.assertIn("downtime_s", status_events[1])
+        self.assertGreaterEqual(status_events[1]["downtime_s"], 0.0)
+        # Auto-recovery must have reset the transport after each failure
+        self.assertGreaterEqual(flaky.disconnect_calls, 2)
+
+        # Verify poll_lock prevents overlapping read_once() and reconnect_battery()
+        flaky2 = FlakyProvider()
+        flaky2.fail_remaining = 0
+        managed2 = ManagedBattery("lock_01", "Lock", "ecoworthy_ble", flaky2, enabled=True, poll_interval=10)
+        mgr2 = BatteryManager(bus)
+        mgr2.register_instance(managed2)
+        await asyncio.gather(
+            mgr2.read_once("lock_01"),
+            mgr2.reconnect_battery("lock_01"),
+        )
+        self.assertEqual(flaky2.max_concurrent, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

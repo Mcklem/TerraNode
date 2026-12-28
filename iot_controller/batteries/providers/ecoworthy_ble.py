@@ -76,6 +76,12 @@ ADAPTER_NAME_REGEX = re.compile(r"^[A-Za-z0-9:_-]{1,32}$")
 _BLE_SCAN_LOCK = asyncio.Lock()
 
 
+def _format_ble_exc(exc: Exception) -> str:
+    """Return a readable error message even for exceptions with empty str() (e.g. TimeoutError)."""
+    text = str(exc).strip()
+    return text if text else type(exc).__name__
+
+
 class BleTransport(Protocol):
     """Minimal injectable BLE transport interface (real Bleak or fake for unit tests)."""
 
@@ -229,7 +235,7 @@ class BleakBleTransport:
                     if client.is_connected:
                         await client.disconnect()
                 raise BatteryConnectionError(
-                    f"No se pudo conectar vía BLE a {self.mac_address}: {exc}"
+                    f"No se pudo conectar vía BLE a {self.mac_address}: {_format_ble_exc(exc)}"
                 ) from exc
 
         if not client.is_connected:
@@ -254,7 +260,7 @@ class BleakBleTransport:
         except Exception as exc:
             await self.disconnect()
             raise BatteryConnectionError(
-                f"Error configurando características GATT en {self.mac_address}: {exc}"
+                f"Error configurando características GATT en {self.mac_address}: {_format_ble_exc(exc)}"
             ) from exc
 
     async def _lookup_bluez_device(self, *, require_connected: bool) -> Optional[Any]:
@@ -339,7 +345,7 @@ class BleakBleTransport:
             await self._client.write_gatt_char(self._write_char, data, response=response)
         except Exception as exc:
             raise BatteryConnectionError(
-                f"Error enviando consulta BLE a {self.mac_address}: {exc}"
+                f"Error enviando consulta BLE a {self.mac_address}: {_format_ble_exc(exc)}"
             ) from exc
 
     @staticmethod
@@ -785,8 +791,14 @@ class EcoWorthyBleProvider(BaseBatteryProvider):
             self._consecutive_errors = 0
             return telemetry
         except Exception as exc:
-            self._last_error = str(exc)
+            self._last_error = _format_ble_exc(exc)
             self._consecutive_errors += 1
+            # In persistent mode, tear down the BLE client on connection/timeout failures
+            # so the next poll builds a fresh client + notification subscription instead of
+            # staying stuck on a zombie BlueZ handle (matching manual Reconnect behavior).
+            if not on_demand and isinstance(exc, (BatteryConnectionError, BatteryTimeoutError)):
+                with suppress(Exception):
+                    await self.disconnect()
             raise
         finally:
             if on_demand:
