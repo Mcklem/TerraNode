@@ -1293,13 +1293,81 @@ class TestEcoWorthyBleMultiProtocolAndBlueZ(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(captured["write_mode"][2], True)
             await t1.disconnect()
 
-            # 2. Not found by scanner (e.g. already connected via BlueZ add-device) -> falls back to MAC string
+            # 2. Not found by scanner (no BlueZ cache either) -> falls back to MAC string
             FakeBleakScanner.next_device = None
             t2 = BleakBleTransport("C0:D1:1F:F0:7A:49", post_connect_delay_s=0.0)
             await t2.connect(on_notification=lambda _b: None, on_disconnect=lambda: None)
             self.assertEqual(captured["client_target"], "C0:D1:1F:F0:7A:49")
             self.assertEqual(captured["client_kwargs"], {})
             await t2.disconnect()
+
+            # 3. Already connected in BlueZ D-Bus (e.g. via `mgmt add-device -a 2 -t 2`):
+            #    skips BleakScanner entirely and passes BLEDevice with D-Bus path directly.
+            class FakeBlueZManager:
+                _properties = {
+                    "/org/bluez/hci0/dev_C0_D1_1F_F0_7A_49": {
+                        "org.bluez.Device1": {
+                            "Address": "C0:D1:1F:F0:7A:49",
+                            "Name": "ECO-WORTHY 0B_7808",
+                            "Connected": True,
+                            "RSSI": -76,
+                        }
+                    }
+                }
+
+            class FakeBleakDevice022:
+                def __init__(self, address, name, details, rssi):
+                    self.address = address
+                    self.name = name
+                    self.details = details
+                    self.rssi = rssi
+
+            async def _fake_get_mgr():
+                return FakeBlueZManager()
+
+            async def _fail_if_scanned(*_args, **_kwargs):
+                raise AssertionError("Scanner must not be called when device is already connected in BlueZ")
+
+            orig_find = FakeBleakScanner.find_device_by_address
+            FakeBleakScanner.find_device_by_address = classmethod(_fail_if_scanned)
+
+            mod_backends = types.ModuleType("bleak.backends")
+            mod_bluez = types.ModuleType("bleak.backends.bluezdbus")
+            mod_mgr = types.ModuleType("bleak.backends.bluezdbus.manager")
+            mod_mgr.get_global_bluez_manager = _fake_get_mgr
+            mod_dev = types.ModuleType("bleak.backends.device")
+            mod_dev.BLEDevice = FakeBleakDevice022
+
+            saved_mods = {
+                k: sys.modules.get(k)
+                for k in (
+                    "bleak.backends",
+                    "bleak.backends.bluezdbus",
+                    "bleak.backends.bluezdbus.manager",
+                    "bleak.backends.device",
+                )
+            }
+            sys.modules["bleak.backends"] = mod_backends
+            sys.modules["bleak.backends.bluezdbus"] = mod_bluez
+            sys.modules["bleak.backends.bluezdbus.manager"] = mod_mgr
+            sys.modules["bleak.backends.device"] = mod_dev
+            try:
+                t3 = BleakBleTransport("C0:D1:1F:F0:7A:49", adapter="hci0", post_connect_delay_s=0.0)
+                await t3.connect(on_notification=lambda _b: None, on_disconnect=lambda: None)
+                self.assertIsInstance(captured["client_target"], FakeBleakDevice022)
+                self.assertEqual(
+                    captured["client_target"].details["path"],
+                    "/org/bluez/hci0/dev_C0_D1_1F_F0_7A_49",
+                )
+                self.assertEqual(t3.device_name, "ECO-WORTHY 0B_7808")
+                await t3.disconnect()
+            finally:
+                FakeBleakScanner.find_device_by_address = orig_find
+                for k, v in saved_mods.items():
+                    if v is None:
+                        sys.modules.pop(k, None)
+                    else:
+                        sys.modules[k] = v
         finally:
             if prev is None:
                 sys.modules.pop("bleak", None)

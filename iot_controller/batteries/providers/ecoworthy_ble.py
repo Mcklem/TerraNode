@@ -170,30 +170,50 @@ class BleakBleTransport:
             self._logger.warning(f"BLE disconnection detected for {self.mac_address}")
             on_disconnect()
 
-        # Resolve BLEDevice under the shared scan lock so BlueZ preserves the address type
-        # (e.g. LE Random Static) and concurrent scans/connects do not contend for hci0.
-        # Falls back to the raw MAC string when the device is already cached/connected in
-        # BlueZ (e.g. via `mgmt add-device -a 2 -t 2`) and is no longer advertising.
+        # Fast path (Linux/BlueZ): if the device is already connected in BlueZ D-Bus
+        # (e.g. via `mgmt add-device -a 2 -t 2`), it stops advertising ADV_IND so
+        # `BleakScanner.find_device_by_address()` returns None and Bleak fails with
+        # "Device with address ... was not found.". Attach directly via its D-Bus path.
         target: Any = self.mac_address
         backend_kwargs: Dict[str, Any] = {}
         if self.adapter:
             backend_kwargs["adapter"] = self.adapter
 
-        scan_timeout = max(1.0, min(self.scan_timeout_s, self.connect_timeout_s))
         async with _BLE_SCAN_LOCK:
-            try:
-                found = await BleakScanner.find_device_by_address(
-                    self.mac_address,
-                    timeout=scan_timeout,
-                    **backend_kwargs,
+            bluez_connected = await self._lookup_bluez_device(require_connected=True)
+            if bluez_connected is not None:
+                target = bluez_connected
+                self._device_name = getattr(bluez_connected, "name", None) or self._device_name
+                self._logger.info(
+                    f"Attaching to already-connected BlueZ device {self.mac_address} "
+                    f"({bluez_connected.details.get('path')})"
                 )
-                if found is not None:
-                    target = found
-                    self._device_name = getattr(found, "name", None) or self._device_name
-            except Exception as exc:
-                self._logger.debug(
-                    f"Pre-connect BLE lookup failed for {self.mac_address}, falling back to direct connect: {exc}"
-                )
+            else:
+                scan_timeout = max(1.0, min(self.scan_timeout_s, self.connect_timeout_s))
+                try:
+                    found = await BleakScanner.find_device_by_address(
+                        self.mac_address,
+                        timeout=scan_timeout,
+                        **backend_kwargs,
+                    )
+                    if found is not None:
+                        target = found
+                        self._device_name = getattr(found, "name", None) or self._device_name
+                except Exception as exc:
+                    self._logger.debug(
+                        f"Pre-connect BLE lookup failed for {self.mac_address}: {exc}"
+                    )
+
+                if target == self.mac_address:
+                    # Check BlueZ cache again in case the device connected mid-scan or stopped advertising
+                    bluez_cached = await self._lookup_bluez_device(require_connected=False)
+                    if bluez_cached is not None:
+                        target = bluez_cached
+                        self._device_name = getattr(bluez_cached, "name", None) or self._device_name
+                        self._logger.info(
+                            f"Using cached BlueZ D-Bus device {self.mac_address} "
+                            f"({bluez_cached.details.get('path')})"
+                        )
 
             client = BleakClient(
                 target,
@@ -236,6 +256,59 @@ class BleakBleTransport:
             raise BatteryConnectionError(
                 f"Error configurando características GATT en {self.mac_address}: {exc}"
             ) from exc
+
+    async def _lookup_bluez_device(self, *, require_connected: bool) -> Optional[Any]:
+        """Look up a matching BlueZ D-Bus Device1 object without starting a BLE scan."""
+        try:
+            from bleak.backends.bluezdbus.manager import get_global_bluez_manager
+            from bleak.backends.device import BLEDevice
+        except Exception:
+            return None
+
+        try:
+            manager = await get_global_bluez_manager()
+        except Exception as exc:
+            self._logger.debug(f"BlueZ manager lookup unavailable: {exc}")
+            return None
+
+        props_map = getattr(manager, "_properties", None)
+        if not isinstance(props_map, dict):
+            return None
+
+        target_mac = self.mac_address.upper()
+        adapter_prefix = f"/org/bluez/{self.adapter}/" if self.adapter else None
+        best_match: Optional[Tuple[str, Dict[str, Any]]] = None
+
+        for path, ifaces in props_map.items():
+            if not isinstance(path, str) or not isinstance(ifaces, dict):
+                continue
+            if adapter_prefix and not path.startswith(adapter_prefix):
+                continue
+            dev_props = ifaces.get("org.bluez.Device1")
+            if not isinstance(dev_props, dict):
+                continue
+            if str(dev_props.get("Address", "")).upper() != target_mac:
+                continue
+            is_conn = bool(dev_props.get("Connected", False))
+            if require_connected and not is_conn:
+                continue
+            if is_conn:
+                best_match = (path, dict(dev_props))
+                break
+            if best_match is None:
+                best_match = (path, dict(dev_props))
+
+        if best_match is None:
+            return None
+
+        path, props = best_match
+        name = props.get("Name") or props.get("Alias") or None
+        details = {"path": path, "props": props}
+        try:
+            return BLEDevice(target_mac, name, details)
+        except TypeError:
+            # bleak 0.22.x requires positional/keyword `rssi`
+            return BLEDevice(target_mac, name, details, rssi=int(props.get("RSSI", 0) or 0))
 
     async def disconnect(self) -> None:
         client = self._client
