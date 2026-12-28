@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isAuthModalOpen, onAuthChanged } from '@/lib/api-auth'
 import {
   apiFetch,
   fetchBatteries,
@@ -57,8 +58,8 @@ export function useTerraNode(pollIntervalMs = 2000) {
   }, [])
 
   const refresh = useCallback(async (isManual = false) => {
-    // Avoid overlapping background poll cycles that abort in-flight requests
-    if (!isManual && inFlightRef.current) {
+    // Skip background polling while the auth modal is waiting for a valid API key
+    if (!isManual && (inFlightRef.current || isAuthModalOpen())) {
       return
     }
 
@@ -143,9 +144,15 @@ export function useTerraNode(pollIntervalMs = 2000) {
 
     startPolling()
     document.addEventListener('visibilitychange', handleVisibilityChange)
+    const unsubscribeAuth = onAuthChanged((apiKey) => {
+      if (apiKey) {
+        refresh(true)
+      }
+    })
 
     return () => {
       stopPolling()
+      unsubscribeAuth()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       if (activeAbortController.current) {
         activeAbortController.current.abort()

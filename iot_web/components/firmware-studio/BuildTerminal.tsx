@@ -15,7 +15,11 @@ import {
   Layers,
 } from 'lucide-react'
 import type { BuildRecord } from '@/lib/terranode-api'
-import { getFirmwareBinaryUrl, getFirmwareSourceUrl } from '@/lib/terranode-api'
+import {
+  downloadAuthenticatedFile,
+  getFirmwareBinaryUrl,
+  getFirmwareSourceUrl,
+} from '@/lib/terranode-api'
 
 interface BuildTerminalProps {
   build: BuildRecord
@@ -36,6 +40,16 @@ export function BuildTerminal({
 
   const binaryUrl = getFirmwareBinaryUrl(build.id)
   const sourceUrl = getFirmwareSourceUrl(build.id)
+  const [downloadError, setDownloadError] = useState<string | null>(null)
+
+  const handleDownload = async (url: string, filename: string) => {
+    try {
+      setDownloadError(null)
+      await downloadAuthenticatedFile(url, filename)
+    } catch (err: any) {
+      setDownloadError(err?.message || 'Error al descargar el archivo.')
+    }
+  }
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -141,28 +155,37 @@ export function BuildTerminal({
       </div>
 
       {/* Action buttons */}
+      {downloadError && (
+        <div className="p-3 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs font-mono flex items-center gap-2">
+          <AlertCircle size={15} className="shrink-0" />
+          <span>{downloadError}</span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
         <div className="flex items-center gap-3">
-          <a
-            href={sourceUrl}
-            download={`firmware_${build.id}.zip`}
+          <button
+            type="button"
+            onClick={() => handleDownload(sourceUrl, `firmware_${build.id}.zip`)}
             className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-mono border border-border text-foreground hover:border-accent transition-colors"
             title="Descargar paquete completo con variables reemplazadas"
           >
             <FileArchive size={14} className="text-accent" />
             <span>Descargar Fuentes (.zip)</span>
-          </a>
+          </button>
 
           {isCompiled && (
-            <a
-              href={binaryUrl}
-              download={build.binary_filename || `firmware_${build.id}.bin`}
+            <button
+              type="button"
+              onClick={() =>
+                handleDownload(binaryUrl, build.binary_filename || `firmware_${build.id}.bin`)
+              }
               className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-mono border border-border text-foreground hover:border-primary transition-colors"
               title="Descargar binario compilado listo para flashear"
             >
               <Download size={14} className="text-primary" />
               <span>Descargar Binario (.bin)</span>
-            </a>
+            </button>
           )}
         </div>
 

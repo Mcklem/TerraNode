@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { getAuthHeaders, notifyAuthRequired } from './api-auth'
 import {
   Device,
   DeviceSchema,
@@ -133,6 +134,7 @@ export const apiFetch = async <T>(
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...getAuthHeaders(),
       ...init?.headers,
     },
   })
@@ -146,6 +148,9 @@ export const apiFetch = async <T>(
 
   if (!response.ok) {
     const errorMsg = body?.detail || body?.message || `Error del controlador (${response.status})`
+    if (response.status === 401) {
+      notifyAuthRequired(errorMsg)
+    }
     throw new Error(errorMsg)
   }
 
@@ -427,6 +432,54 @@ export const syncPrebuiltFromGitHub = (repo: string, tag = 'firmware-latest', te
     body: JSON.stringify({ repo, tag, template_id: templateId || undefined }),
   })
 
+export const downloadAuthenticatedFile = async (
+  url: string,
+  fallbackFilename: string
+): Promise<void> => {
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      ...getAuthHeaders(),
+    },
+    cache: 'no-store',
+  })
+
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}))
+    const errorMsg = payload?.detail || `Error HTTP ${response.status} al descargar el archivo.`
+    if (response.status === 401) {
+      notifyAuthRequired(errorMsg)
+    }
+    throw new Error(errorMsg)
+  }
+
+  let filename = fallbackFilename
+  const disposition = response.headers.get('content-disposition')
+  if (disposition) {
+    const match = disposition.match(/filename\*?=(?:UTF-8''|")?([^";\n]+)/i)
+    if (match?.[1]) {
+      try {
+        filename = decodeURIComponent(match[1].replace(/"/g, '').trim())
+      } catch {
+        filename = match[1].replace(/"/g, '').trim()
+      }
+    }
+  }
+
+  const blob = await response.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
 export const uploadPrebuiltBinary = async (
   templateId: string,
   file: File
@@ -436,13 +489,20 @@ export const uploadPrebuiltBinary = async (
     `/api/terranode/firmware/prebuilt/${encodeURIComponent(templateId)}/upload`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        ...getAuthHeaders(),
+      },
       body: buf,
     }
   )
   const payload = await res.json().catch(() => ({}))
   if (!res.ok) {
-    throw new Error(payload?.detail || `Error HTTP ${res.status} subiendo binario base.`)
+    const errorMsg = payload?.detail || `Error HTTP ${res.status} subiendo binario base.`
+    if (res.status === 401) {
+      notifyAuthRequired(errorMsg)
+    }
+    throw new Error(errorMsg)
   }
   return PrebuiltTemplateStatusSchema.parse(payload)
 }

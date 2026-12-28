@@ -14,7 +14,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { BuildRecord } from '@/lib/terranode-api'
-import { getFirmwareBinaryUrl } from '@/lib/terranode-api'
+import { getAuthHeaders, notifyAuthRequired } from '@/lib/api-auth'
+import { downloadAuthenticatedFile, getFirmwareBinaryUrl } from '@/lib/terranode-api'
 
 interface WebSerialFlasherProps {
   build: BuildRecord
@@ -163,8 +164,15 @@ export function WebSerialFlasher({ build, onBackToBuild }: WebSerialFlasherProps
       } else {
         appendLog('Descargando binario ESP8266 personalizado desde TerraNode...')
         const binaryUrl = getFirmwareBinaryUrl(build.id)
-        const res = await fetch(binaryUrl, { cache: 'no-store' })
+        const res = await fetch(binaryUrl, {
+          cache: 'no-store',
+          headers: { ...getAuthHeaders() },
+        })
         if (!res.ok) {
+          if (res.status === 401) {
+            const payload = await res.json().catch(() => ({}))
+            notifyAuthRequired(payload?.detail)
+          }
           throw new Error(`No se pudo descargar el binario del servidor (HTTP ${res.status}).`)
         }
         binBytes = new Uint8Array(await res.arrayBuffer())
@@ -420,14 +428,24 @@ export function WebSerialFlasher({ build, onBackToBuild }: WebSerialFlasherProps
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <a
-              href={binaryUrl}
-              download={build.binary_filename || 'firmware.bin'}
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  setFlashError(null)
+                  await downloadAuthenticatedFile(
+                    binaryUrl,
+                    build.binary_filename || 'firmware.bin'
+                  )
+                } catch (err: any) {
+                  setFlashError(err?.message || 'Error al descargar el binario.')
+                }
+              }}
               className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-mono border border-border text-foreground hover:border-accent transition-colors"
             >
               <Download size={14} />
               <span>Descargar .bin</span>
-            </a>
+            </button>
 
             <button
               type="button"

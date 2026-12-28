@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import type { BuildRecord } from '@/lib/terranode-api'
 import {
+  downloadAuthenticatedFile,
   fetchFirmwareHistory,
   getFirmwareBinaryUrl,
   getFirmwareSourceUrl,
@@ -40,6 +41,15 @@ export function BuildHistoryTable({ onSelectBuild }: BuildHistoryTableProps) {
       setError(err.message || 'Error al cargar el historial de compilaciones.')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleDownload = async (url: string, filename: string) => {
+    try {
+      setError(null)
+      await downloadAuthenticatedFile(url, filename)
+    } catch (err: any) {
+      setError(err?.message || 'Error al descargar el archivo.')
     }
   }
 
@@ -153,24 +163,31 @@ export function BuildHistoryTable({ onSelectBuild }: BuildHistoryTableProps) {
                             <Usb size={15} />
                           </button>
 
-                          <a
-                            href={getFirmwareSourceUrl(b.id)}
-                            download={`firmware_${b.id}.zip`}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDownload(getFirmwareSourceUrl(b.id), `firmware_${b.id}.zip`)
+                            }
                             className="p-1.5 rounded hover:bg-surface-2 text-muted-foreground hover:text-foreground transition-colors"
                             title="Descargar fuentes (.zip)"
                           >
                             <FileArchive size={15} />
-                          </a>
+                          </button>
 
                           {isCompiled && (
-                            <a
-                              href={getFirmwareBinaryUrl(b.id)}
-                              download={b.binary_filename || `firmware_${b.id}.bin`}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDownload(
+                                  getFirmwareBinaryUrl(b.id),
+                                  b.binary_filename || `firmware_${b.id}.bin`
+                                )
+                              }
                               className="p-1.5 rounded hover:bg-surface-2 text-muted-foreground hover:text-primary transition-colors"
                               title="Descargar binario (.bin)"
                             >
                               <Download size={15} />
-                            </a>
+                            </button>
                           )}
                         </div>
                       </td>
