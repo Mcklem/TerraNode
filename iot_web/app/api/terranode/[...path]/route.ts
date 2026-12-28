@@ -43,16 +43,27 @@ async function forward(request: NextRequest, pathParts: string[]) {
 
   const incomingContentType = request.headers.get('content-type') || ''
   const isBinaryUpload = incomingContentType.includes('application/octet-stream')
-  const body = ['POST', 'PUT', 'PATCH'].includes(request.method)
-    ? isBinaryUpload
-      ? await request.arrayBuffer()
-      : await request.text()
-    : undefined
+  let body: ArrayBuffer | string | undefined = undefined
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
+    if (isBinaryUpload) {
+      body = await request.arrayBuffer()
+    } else {
+      const rawText = await request.text()
+      body = rawText.length > 0 ? rawText : undefined
+    }
+  }
 
-  // Mayor tiempo de espera para operaciones pesadas (compilación/sincronización de firmware, recarga de configuración)
+  // Mayor tiempo de espera para operaciones pesadas (compilación/sincronización de firmware, recarga de configuración, mantenimiento/exportación SQLite)
   const isFirmwareBuild = pathParts.includes('firmware') && (pathParts.includes('compile') || pathParts.includes('sync') || pathParts.includes('upload'))
   const isConfigReload = pathParts.includes('apply') || pathParts.includes('config')
-  const timeoutMs = isFirmwareBuild ? 120000 : isConfigReload ? 60000 : 30000
+  const isHeavyHistoryOp =
+    pathParts.includes('history') &&
+    (pathParts.includes('export') ||
+      pathParts.includes('compact') ||
+      pathParts.includes('maintenance') ||
+      pathParts.includes('delete') ||
+      pathParts.includes('purge'))
+  const timeoutMs = isFirmwareBuild ? 120000 : isConfigReload || isHeavyHistoryOp ? 60000 : 30000
 
   const controller = new AbortController()
   let timedOut = false
@@ -107,16 +118,20 @@ async function forward(request: NextRequest, pathParts: string[]) {
     })
 
     const contentType = response.headers.get('content-type') || ''
+    const disposition = response.headers.get('content-disposition') || ''
+    const isAttachmentDownload = disposition.toLowerCase().includes('attachment')
 
-    // Si es un archivo binario o zip descargable, pasar el stream con sus cabeceras
+    // Si es un archivo binario, zip o exportación descargable (CSV/JSON attachment), pasar el stream con sus cabeceras
     if (
+      isAttachmentDownload ||
       contentType.includes('application/octet-stream') ||
       contentType.includes('application/zip') ||
-      contentType.includes('application/x-zip')
+      contentType.includes('application/x-zip') ||
+      contentType.includes('text/csv') ||
+      contentType.includes('application/csv')
     ) {
       const headers = new Headers()
-      headers.set('Content-Type', contentType)
-      const disposition = response.headers.get('content-disposition')
+      if (contentType) headers.set('Content-Type', contentType)
       if (disposition) headers.set('Content-Disposition', disposition)
       const len = response.headers.get('content-length')
       if (len) headers.set('Content-Length', len)

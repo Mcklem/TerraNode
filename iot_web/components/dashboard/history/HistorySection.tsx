@@ -1,12 +1,15 @@
 'use client'
 
+import Link from 'next/link'
 import {
   Activity,
+  ArrowUpRight,
   BatteryCharging,
   ChevronLeft,
   ChevronRight,
   Clock,
   Cpu,
+  Database,
   Power,
   RefreshCw,
   Zap,
@@ -79,7 +82,16 @@ export function HistorySection() {
           </h3>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href="/readings"
+            className="quiet-button text-[var(--accent)] border-[var(--accent)]/40"
+          >
+            <Database size={14} />
+            Gestor Avanzado de Lecturas
+            <ArrowUpRight size={13} />
+          </Link>
+
           <button
             type="button"
             className="quiet-button"

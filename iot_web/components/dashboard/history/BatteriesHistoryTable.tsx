@@ -71,15 +71,18 @@ export function BatteriesHistoryTable({
                     </span>
                   </td>
                   <td className="py-2 px-3 font-bold text-emerald-400">
-                    {r.soc_percent.toFixed(1)}%
-                  </td>
-                  <td className="py-2 px-3">{r.voltage_v.toFixed(2)} V</td>
-                  <td className="py-2 px-3">
-                    {r.current_a >= 0 ? '+' : ''}
-                    {r.current_a.toFixed(2)} A · {r.power_w.toFixed(1)} W
+                    {typeof r.soc_percent === 'number' ? `${r.soc_percent.toFixed(1)}%` : '—'}
                   </td>
                   <td className="py-2 px-3">
-                    {r.temperature_c != null ? `${r.temperature_c.toFixed(1)} °C` : '—'}
+                    {typeof r.voltage_v === 'number' ? `${r.voltage_v.toFixed(2)} V` : '—'}
+                  </td>
+                  <td className="py-2 px-3">
+                    {typeof r.current_a === 'number' && r.current_a >= 0 ? '+' : ''}
+                    {typeof r.current_a === 'number' ? r.current_a.toFixed(2) : '—'} A ·{' '}
+                    {typeof r.power_w === 'number' ? r.power_w.toFixed(1) : '—'} W
+                  </td>
+                  <td className="py-2 px-3">
+                    {typeof r.temperature_c === 'number' ? `${r.temperature_c.toFixed(1)} °C` : '—'}
                   </td>
                   <td className="py-2 px-3">
                     {r.cell_delta_mv != null ? `${r.cell_delta_mv} mV` : '—'}

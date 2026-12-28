@@ -87,18 +87,27 @@ TerraNode exposes a versioned FastAPI REST API (`/api/v1/*`) with interactive Op
 | `GET` | `/api/v1/batteries/{battery_id}/history` | Historical time series for a specific battery. |
 | `POST` | `/api/v1/batteries/{battery_id}/reconnect` | Resets transport and performs an immediate read. |
 
-### History & Audit (`History`)
-All `GET` endpoints support pagination (`limit` default 50, max 500; `offset`) and filtering (`device_id`, `node_id`, `battery_id`, `source`, `topic`, `schedule_id`):
+### History, Readings & Data Lifecycle (`History`)
+All `GET` endpoints support pagination (`limit` default 50, max 1000; `offset`), exact time windows (`from_ts`, `to_ts` or `hours`), optional SQL aggregates (`include_stats=true`), and rich entity/anomaly filters:
 
 | Method | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/history/measurements` | Sensor telemetry history. |
-| `GET` | `/api/v1/history/actuators` | Actuator command execution history. |
-| `GET` | `/api/v1/history/nodes` | Node connectivity event history. |
-| `GET` | `/api/v1/history/schedules` | `TimeScheduler` run history. |
-| `GET` | `/api/v1/history/batteries` | Consolidated battery telemetry history. |
-| `GET` | `/api/v1/history/events` | General `EventBus` audit log. |
-| `POST` | `/api/v1/history/purge` | Manually purges records older than N days and runs `wal_checkpoint`. |
+| `GET` | `/api/v1/history/summary` | Quick row count summary across all 6 historical tables. |
+| `GET` | `/api/v1/history/storage-stats` | SQLite disk usage (`db` + `wal` + `shm`), 24h ingestion rate, anomaly counters, and per-entity inventory with orphan detection. |
+| `GET` | `/api/v1/history/measurements` | Advanced sensor telemetry search (multi-device, node, date range, min/max or `outside_range` outlier hunting, error/null filter, multi-column sort, and SQL stats). |
+| `GET` | `/api/v1/history/measurements/series` | Server-side time-bucketed downsampling (`avg`, `min`, `max`, `count`) for multi-sensor analytics charts. |
+| `GET` | `/api/v1/history/batteries` | Advanced battery telemetry search (multi-battery, charge state, `only_faults`, SOC/voltage range, min cell `Δ mV`, and SQL stats). |
+| `GET` | `/api/v1/history/actuators` | Actuator command execution history (filterable by `device_ids`, `source`, `state`, `user_id`, text `q`, and date range). |
+| `GET` | `/api/v1/history/nodes` | Node connectivity event history (filterable by `node_ids`, `event`, `driver`, and date range). |
+| `GET` | `/api/v1/history/schedules` | `TimeScheduler` run history (filterable by `schedule_id`, `device_ids`, `event_type`, `status`, and date range). |
+| `GET` | `/api/v1/history/events` | General `EventBus` audit log (filterable by `topic`, `sender`, JSON substring `q`, and date range). |
+| `GET` | `/api/v1/history/export` | Streaming `CSV` or `JSON` file download (`StreamingResponse`) applying any active search filter across up to 250,000 rows. |
+| `DELETE` | `/api/v1/history/{table}/{record_id}` | Deletes a single historical record by ID and logs an audit entry. |
+| `POST` | `/api/v1/history/delete` | Surgical multi-table / period / anomaly / ID-batch deletion with mandatory-capable `dry_run` impact preview and `storage.data_modified` auditing. |
+| `POST` | `/api/v1/history/compact` | In-place historical downsampling for `measurements` and `batteries` older than N days (preserving BMS fault records). |
+| `POST` | `/api/v1/history/rename-device` | Reassigns historical records from an obsolete/orphan ID (`old_id`) to a new active ID (`new_id`). |
+| `POST` | `/api/v1/history/purge` | Manually purges records older than N days (globally or on selected tables) and runs `wal_checkpoint`. |
+| `POST` | `/api/v1/history/maintenance` | Runs SQLite `PRAGMA wal_checkpoint(TRUNCATE)` or physical `VACUUM` space reclamation. |
 
 ### Firmware Studio (`Firmware Studio`)
 See the complete list in [`docs/FIRMWARE_STUDIO.md`](FIRMWARE_STUDIO.md#5-firmware-studio-rest-endpoints) (`/api/v1/firmware/prebuilt*`, `/templates*`, `/builds*`, `/history`).
@@ -119,13 +128,14 @@ Built with **Next.js 16 (App Router) + React 19 + Tailwind CSS 4 + TypeScript**.
 | Route | Purpose |
 | :--- | :--- |
 | `/` | **TerraNode IoT Control Center**: server health, node cards (with raw pin control modal), sensors and actuators with instant optimistic live controls and overrides, battery summary, rule/schedule cards with toggle/trigger controls, and paginated history tables with charts (`TelemetryChart`). |
+| `/readings` | **Readings & Data Studio**: unified advanced search across all 6 historical tables, outlier/error hunter, streaming CSV/JSON export, multi-sensor downsampled comparison chart with interactive period selection, surgical period deletion with `dry_run` preview and CSV backup, orphan entity cleanup/ID migration, in-place historical compaction, and SQLite `WAL Checkpoint` / `VACUUM` maintenance. |
 | `/batteries` | **Batteries Center (BMS)**: SOC/voltage/current/power cards, per-cell voltage breakdown modal (mV & Δ mV), NTC temperatures, MOSFET status, and active BMS protection flags. |
 | `/system-manager` | **System Configuration Manager**: visual and raw YAML editor for `system.yaml` with 3-level validation, diff preview (including `.env` changes), backups, rollback, and live hot-reload. |
 | `/firmware-studio` | **Firmware Studio**: template catalog, dynamic config form, Zero-Compiler binary generation, build history, GitHub Release sync, and USB Web Serial flashing (`esptool-js`). |
 
 ### Secure API Proxy (`/api/terranode/[...path]/route.ts`)
 Browser requests are routed through the Next.js server-side proxy rather than directly to the backend port:
-- Forwards `/api/terranode/<path>` → `${TERRANODE_API_URL}/api/v1/<path>`, preserving query strings and binary streams (`.bin` / `.zip`).
+- Forwards `/api/terranode/<path>` → `${TERRANODE_API_URL}/api/v1/<path>`, preserving query strings and streaming binary/attachment downloads (`.bin`, `.zip`, `.csv`, `.json`).
 - Applies operation-aware timeouts: `120 s` for firmware build/sync/upload, `60 s` for configuration reload, and `30 s` for standard API calls.
 - Rejects path traversal (`..`) and unsupported HTTP methods.
 - In `NODE_ENV=production`, requires client-supplied `X-API-Key` or `Authorization` headers instead of silently forwarding `TERRANODE_API_KEY` ([SEC-07B](SECURITY_AUDIT_LOG.md)).

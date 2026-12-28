@@ -81,7 +81,7 @@ Since the initial audit (September 2026, when the test suite had 55 tests and se
 
 Non-blocking refactors tracked for incremental cleanup:
 - **Dependency injection**: Gradually migrate the module-level `system_container` in [`iot_controller/api/dependencies.py`](iot_controller/api/dependencies.py) to `app.state`-scoped dependencies.
-- **History repository layer**: Consolidate repeated pagination (`COUNT` + `SELECT`) logic in [`iot_controller/api/routes/history.py`](iot_controller/api/routes/history.py) into a shared repository helper inside `storage/repositories.py`.
+- ~~**History repository layer**~~ *(Completed)*: Consolidated pagination, SQL stats, time-bucketed series, streaming exports, and lifecycle operations into `HistoryRepository` inside [`iot_controller/storage/repositories.py`](iot_controller/storage/repositories.py), powering [`iot_controller/api/routes/history.py`](iot_controller/api/routes/history.py) and `/readings`.
 - **C++ firmware modularization**: Extract shared code between `secure_firmata_wifi` and `standard_firmata_wifi` (`TerraNodeConfigBlock`, heartbeat, watchdog) into reusable headers to reduce duplication.
 - **Non-blocking `EventBus` dispatch**: Evaluate per-subscriber timeouts or task isolation in [`iot_controller/core/event_bus.py`](iot_controller/core/event_bus.py) so slow listeners cannot delay event delivery.
 - **External RDBMS portability**: Decouple SQLite-specific `PRAGMA` calls if PostgreSQL / TimescaleDB support is introduced later.

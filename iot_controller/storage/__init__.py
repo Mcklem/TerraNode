@@ -1,5 +1,5 @@
 """Storage and database persistence package."""
 from .database import Database
-from .repositories import StorageManager
+from .repositories import ALLOWED_HISTORY_TABLES, HistoryRepository, StorageManager
 
-__all__ = ["Database", "StorageManager"]
+__all__ = ["ALLOWED_HISTORY_TABLES", "Database", "HistoryRepository", "StorageManager"]

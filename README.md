@@ -90,6 +90,7 @@ If your backend runs on another host/port or uses `API_SECRET_KEY`, set `TERRANO
 | Service / View | URL |
 | :--- | :--- |
 | **Main Dashboard** | `http://localhost:3000` |
+| **Readings & Data Studio (Search, Analytics & Lifecycle)** | `http://localhost:3000/readings` |
 | **System Manager (Visual & YAML Config)** | `http://localhost:3000/system-manager` |
 | **Firmware Studio (Web Serial Flasher)** | `http://localhost:3000/firmware-studio` |
 | **Batteries Center (BMS)** | `http://localhost:3000/batteries` |

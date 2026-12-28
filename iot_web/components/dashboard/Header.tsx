@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { BatteryCharging, Cpu, Radio, RefreshCw, Settings2 } from 'lucide-react'
+import { BatteryCharging, Cpu, Database, Radio, RefreshCw, Settings2 } from 'lucide-react'
 import type { BatterySnapshot, Health, TerraNode } from '@/lib/terranode-api'
 
 interface HeaderProps {
@@ -99,6 +99,15 @@ export function Header({
         >
           <RefreshCw size={18} className={isRefreshing ? 'animate-spin' : ''} />
         </button>
+
+        <Link
+          href="/readings"
+          className="icon-button"
+          title="Centro de Lecturas y Gestión de Datos"
+          aria-label="Centro de Lecturas y Datos"
+        >
+          <Database size={18} />
+        </Link>
 
         <Link
           href="/batteries"

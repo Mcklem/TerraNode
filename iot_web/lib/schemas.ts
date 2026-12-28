@@ -112,6 +112,30 @@ export type RawPinPayload = z.infer<typeof RawPinCommandSchema>
 
 /* History Schemas */
 
+export const HistoryTableCategorySchema = z.enum([
+  'measurements',
+  'batteries',
+  'actuators',
+  'nodes',
+  'schedules',
+  'events',
+])
+export type HistoryTableCategory = z.infer<typeof HistoryTableCategorySchema>
+
+export const FilteredStatsSchema = z.object({
+  count: z.number(),
+  min_value: z.number().nullable().optional(),
+  max_value: z.number().nullable().optional(),
+  avg_value: z.number().nullable().optional(),
+  min_voltage: z.number().nullable().optional(),
+  max_voltage: z.number().nullable().optional(),
+  max_delta_mv: z.number().nullable().optional(),
+  first_timestamp: z.number().nullable().optional(),
+  last_timestamp: z.number().nullable().optional(),
+  error_count: z.number().nullable().optional(),
+}).passthrough()
+export type FilteredStats = z.infer<typeof FilteredStatsSchema>
+
 export const MeasurementRecordSchema = z.object({
   id: z.number(),
   timestamp: z.number(),
@@ -127,6 +151,7 @@ export const PaginatedMeasurementsSchema = z.object({
   limit: z.number(),
   offset: z.number(),
   data: z.array(MeasurementRecordSchema),
+  stats: FilteredStatsSchema.nullable().optional(),
 })
 export type PaginatedMeasurements = z.infer<typeof PaginatedMeasurementsSchema>
 
@@ -145,6 +170,7 @@ export const PaginatedActuatorsSchema = z.object({
   limit: z.number(),
   offset: z.number(),
   data: z.array(ActuatorHistoryRecordSchema),
+  stats: FilteredStatsSchema.nullable().optional(),
 })
 export type PaginatedActuators = z.infer<typeof PaginatedActuatorsSchema>
 
@@ -164,6 +190,7 @@ export const PaginatedNodesSchema = z.object({
   limit: z.number(),
   offset: z.number(),
   data: z.array(NodeHistoryRecordSchema),
+  stats: FilteredStatsSchema.nullable().optional(),
 })
 export type PaginatedNodes = z.infer<typeof PaginatedNodesSchema>
 
@@ -181,6 +208,7 @@ export const PaginatedEventsSchema = z.object({
   limit: z.number(),
   offset: z.number(),
   data: z.array(EventRecordSchema),
+  stats: FilteredStatsSchema.nullable().optional(),
 })
 export type PaginatedEvents = z.infer<typeof PaginatedEventsSchema>
 
@@ -201,6 +229,7 @@ export const PaginatedSchedulesHistorySchema = z.object({
   limit: z.number(),
   offset: z.number(),
   data: z.array(ScheduleHistoryRecordSchema),
+  stats: FilteredStatsSchema.nullable().optional(),
 })
 export type PaginatedSchedulesHistory = z.infer<typeof PaginatedSchedulesHistorySchema>
 
@@ -213,6 +242,162 @@ export const HistorySummarySchema = z.object({
   events: z.number(),
 })
 export type HistorySummary = z.infer<typeof HistorySummarySchema>
+
+export const SeriesPointSchema = z.object({
+  timestamp: z.number(),
+  avg: z.number(),
+  min: z.number(),
+  max: z.number(),
+  count: z.number(),
+})
+export type SeriesPoint = z.infer<typeof SeriesPointSchema>
+
+export const DeviceSeriesItemSchema = z.object({
+  device_id: z.string(),
+  unit: z.string(),
+  points: z.array(SeriesPointSchema),
+})
+export type DeviceSeriesItem = z.infer<typeof DeviceSeriesItemSchema>
+
+export const MeasurementSeriesResponseSchema = z.object({
+  bucket_seconds: z.number(),
+  total_raw_points: z.number(),
+  series: z.array(DeviceSeriesItemSchema),
+})
+export type MeasurementSeriesResponse = z.infer<typeof MeasurementSeriesResponseSchema>
+
+export const DiskUsageSchema = z.object({
+  db_bytes: z.number(),
+  wal_bytes: z.number(),
+  shm_bytes: z.number(),
+  total_bytes: z.number(),
+})
+export type DiskUsage = z.infer<typeof DiskUsageSchema>
+
+export const TableStatItemSchema = z.object({
+  count: z.number(),
+  first_timestamp: z.number().nullable().optional(),
+  last_timestamp: z.number().nullable().optional(),
+  last_24h_count: z.number().optional().default(0),
+})
+export type TableStatItem = z.infer<typeof TableStatItemSchema>
+
+export const SensorInventoryItemSchema = z.object({
+  id: z.string(),
+  count: z.number(),
+  error_count: z.number().optional().default(0),
+  unit: z.string().optional().default(''),
+  min_value: z.number().nullable().optional(),
+  max_value: z.number().nullable().optional(),
+  first_timestamp: z.number().nullable().optional(),
+  last_timestamp: z.number().nullable().optional(),
+  is_orphan: z.boolean().optional().default(false),
+})
+export type SensorInventoryItem = z.infer<typeof SensorInventoryItemSchema>
+
+export const BatteryInventoryItemSchema = z.object({
+  id: z.string(),
+  provider: z.string().optional().default('unknown'),
+  count: z.number(),
+  fault_count: z.number().optional().default(0),
+  first_timestamp: z.number().nullable().optional(),
+  last_timestamp: z.number().nullable().optional(),
+  is_orphan: z.boolean().optional().default(false),
+})
+export type BatteryInventoryItem = z.infer<typeof BatteryInventoryItemSchema>
+
+export const EntityInventoryItemSchema = z.object({
+  id: z.string(),
+  count: z.number(),
+  first_timestamp: z.number().nullable().optional(),
+  last_timestamp: z.number().nullable().optional(),
+  is_orphan: z.boolean().optional().default(false),
+})
+export type EntityInventoryItem = z.infer<typeof EntityInventoryItemSchema>
+
+export const StorageStatsSchema = z.object({
+  disk: DiskUsageSchema,
+  total_records: z.number(),
+  last_24h_records: z.number(),
+  anomaly_counts: z.object({
+    measurement_errors: z.number().default(0),
+    battery_faults: z.number().default(0),
+    orphan_sensors: z.number().default(0),
+    orphan_batteries: z.number().default(0),
+    orphan_actuators: z.number().default(0),
+  }),
+  retention: z.object({
+    data_retention_days: z.number(),
+    db_auto_purge: z.boolean(),
+  }),
+  tables: z.record(z.string(), TableStatItemSchema),
+  sensors: z.array(SensorInventoryItemSchema).default([]),
+  batteries: z.array(BatteryInventoryItemSchema).default([]),
+  actuators: z.array(EntityInventoryItemSchema).default([]),
+  nodes: z.array(EntityInventoryItemSchema).default([]),
+}).passthrough()
+export type StorageStats = z.infer<typeof StorageStatsSchema>
+
+export const DeleteBreakdownItemSchema = z.object({
+  table: z.string(),
+  matched_count: z.number(),
+  deleted_count: z.number().optional(),
+  first_timestamp: z.number().nullable().optional(),
+  last_timestamp: z.number().nullable().optional(),
+  entities: z.array(z.object({ entity: z.string(), count: z.number() })).optional().default([]),
+})
+export type DeleteBreakdownItem = z.infer<typeof DeleteBreakdownItemSchema>
+
+export const DeleteHistoryResponseSchema = z.object({
+  dry_run: z.boolean(),
+  total_matched: z.number(),
+  total_deleted: z.number(),
+  breakdown: z.array(DeleteBreakdownItemSchema),
+}).passthrough()
+export type DeleteHistoryResponse = z.infer<typeof DeleteHistoryResponseSchema>
+
+export const CompactHistoryResponseSchema = z.object({
+  dry_run: z.boolean(),
+  table: z.string(),
+  cutoff_timestamp: z.number(),
+  bucket_seconds: z.number(),
+  rows_before: z.number(),
+  rows_after: z.number(),
+  rows_saved: z.number(),
+}).passthrough()
+export type CompactHistoryResponse = z.infer<typeof CompactHistoryResponseSchema>
+
+export const RenameEntityResponseSchema = z.object({
+  dry_run: z.boolean(),
+  table: z.string(),
+  old_id: z.string(),
+  new_id: z.string(),
+  matched_count: z.number(),
+  updated_count: z.number(),
+  first_timestamp: z.number().nullable().optional(),
+  last_timestamp: z.number().nullable().optional(),
+}).passthrough()
+export type RenameEntityResponse = z.infer<typeof RenameEntityResponseSchema>
+
+export const MaintenanceResponseSchema = z.object({
+  success: z.boolean(),
+  action: z.string(),
+  disk_before: DiskUsageSchema,
+  disk_after: DiskUsageSchema,
+  reclaimed_bytes: z.number(),
+  message: z.string(),
+}).passthrough()
+export type MaintenanceResponse = z.infer<typeof MaintenanceResponseSchema>
+
+export const PurgeHistoryResponseSchema = z.object({
+  success: z.boolean(),
+  retention_days: z.number(),
+  tables: z.array(z.string()).optional(),
+  total_deleted: z.number().optional(),
+  deleted_by_table: z.record(z.string(), z.number()).optional(),
+  message: z.string(),
+}).passthrough()
+export type PurgeHistoryResponse = z.infer<typeof PurgeHistoryResponseSchema>
 
 /* Active Schedule Schemas */
 
@@ -589,6 +774,7 @@ export const PaginatedBatteriesHistorySchema = z.object({
   limit: z.number(),
   offset: z.number(),
   data: z.array(BatteryHistoryRecordSchema),
+  stats: FilteredStatsSchema.nullable().optional(),
 })
 export type PaginatedBatteriesHistory = z.infer<typeof PaginatedBatteriesHistorySchema>
 

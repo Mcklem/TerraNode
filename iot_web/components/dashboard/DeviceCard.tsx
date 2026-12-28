@@ -1,10 +1,12 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 import {
   Activity,
   ArrowUpRight,
   Compass,
+  Database,
   Gauge,
   Lightbulb,
   RotateCcw,
@@ -265,7 +267,17 @@ export function DeviceCard({ device, nodeConnected = true, onCommand, onRestore,
       )}
 
       <div className="device-foot">
-        <span>NODO: {device.node_id}</span>
+        <div className="flex items-center gap-3">
+          <span>NODO: {device.node_id}</span>
+          <Link
+            href={`/readings?category=${isRelay || isServo ? 'actuators' : 'measurements'}&device=${encodeURIComponent(device.id)}`}
+            className="pointer-events-auto inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+            title={`Abrir historial avanzado de ${device.id}`}
+          >
+            <Database size={10} />
+            HISTORIAL
+          </Link>
+        </div>
         <span className={`connected-dot ${isDisconnected ? 'disconnected' : ''}`}>
           {isDisconnected ? 'DISCONNECTED' : device.status}
         </span>

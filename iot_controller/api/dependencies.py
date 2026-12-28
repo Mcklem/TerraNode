@@ -5,6 +5,7 @@ from core.pin_manager import PinManager
 from monitoring.health import HealthMonitor
 from services.live_command import LiveCommandService, OverrideRegistry
 from storage.database import Database
+from storage.repositories import HistoryRepository
 
 
 class SystemContainer:
@@ -79,6 +80,10 @@ def get_database() -> Database:
     if system_container.db is None:
         raise RuntimeError("Database is not initialized in API container")
     return system_container.db
+
+
+def get_history_repository() -> HistoryRepository:
+    return HistoryRepository(get_database())
 
 
 def get_firmware_service():

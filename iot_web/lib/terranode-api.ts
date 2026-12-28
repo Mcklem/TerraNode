@@ -16,6 +16,13 @@ import {
   PaginatedEventsSchema,
   PaginatedSchedulesHistorySchema,
   HistorySummarySchema,
+  StorageStatsSchema,
+  MeasurementSeriesResponseSchema,
+  DeleteHistoryResponseSchema,
+  CompactHistoryResponseSchema,
+  RenameEntityResponseSchema,
+  MaintenanceResponseSchema,
+  PurgeHistoryResponseSchema,
   ScheduleStateSchema,
   RuleStateSchema,
   TriggerResponseSchema,
@@ -48,6 +55,23 @@ import {
   type ScheduleHistoryRecord,
   type PaginatedSchedulesHistory,
   type HistorySummary,
+  type HistoryTableCategory,
+  type FilteredStats,
+  type SeriesPoint,
+  type DeviceSeriesItem,
+  type MeasurementSeriesResponse,
+  type DiskUsage,
+  type TableStatItem,
+  type SensorInventoryItem,
+  type BatteryInventoryItem,
+  type EntityInventoryItem,
+  type StorageStats,
+  type DeleteBreakdownItem,
+  type DeleteHistoryResponse,
+  type CompactHistoryResponse,
+  type RenameEntityResponse,
+  type MaintenanceResponse,
+  type PurgeHistoryResponse,
   type ScheduleState,
   type RuleState,
   type TriggerResponse,
@@ -99,6 +123,23 @@ export type {
   ScheduleHistoryRecord,
   PaginatedSchedulesHistory,
   HistorySummary,
+  HistoryTableCategory,
+  FilteredStats,
+  SeriesPoint,
+  DeviceSeriesItem,
+  MeasurementSeriesResponse,
+  DiskUsage,
+  TableStatItem,
+  SensorInventoryItem,
+  BatteryInventoryItem,
+  EntityInventoryItem,
+  StorageStats,
+  DeleteBreakdownItem,
+  DeleteHistoryResponse,
+  CompactHistoryResponse,
+  RenameEntityResponse,
+  MaintenanceResponse,
+  PurgeHistoryResponse,
   ScheduleState,
   RuleState,
   TriggerResponse,
@@ -582,5 +623,426 @@ export const fetchBatteriesHistory = (
     PaginatedBatteriesHistorySchema,
     { signal }
   )
+}
+
+/* ==============================================================================
+ * ADVANCED READINGS & DATA MANAGEMENT API CLIENT FUNCTIONS
+ * ============================================================================== */
+
+export interface AdvancedMeasurementsQuery {
+  deviceIds?: string[]
+  nodeId?: string
+  hours?: number
+  fromTs?: number
+  toTs?: number
+  status?: string
+  onlyErrors?: boolean
+  unit?: string
+  minValue?: number
+  maxValue?: number
+  outsideRange?: boolean
+  sortBy?: 'timestamp' | 'value' | 'device_id' | 'id'
+  order?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+  includeStats?: boolean
+}
+
+export interface MeasurementsSeriesQuery {
+  deviceIds?: string[]
+  hours?: number
+  fromTs?: number
+  toTs?: number
+  bucketSeconds?: number
+  maxPoints?: number
+}
+
+export interface AdvancedBatteriesQuery {
+  batteryIds?: string[]
+  provider?: string
+  hours?: number
+  fromTs?: number
+  toTs?: number
+  chargeState?: string
+  onlyFaults?: boolean
+  minSoc?: number
+  maxSoc?: number
+  minVoltage?: number
+  maxVoltage?: number
+  minDeltaMv?: number
+  outsideRange?: boolean
+  sortBy?:
+    | 'timestamp'
+    | 'soc_percent'
+    | 'voltage_v'
+    | 'power_w'
+    | 'temperature_c'
+    | 'cell_delta_mv'
+    | 'battery_id'
+    | 'id'
+  order?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+  includeStats?: boolean
+}
+
+export interface AdvancedActuatorsQuery {
+  deviceIds?: string[]
+  source?: string
+  state?: string
+  userId?: string
+  q?: string
+  hours?: number
+  fromTs?: number
+  toTs?: number
+  order?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+  includeStats?: boolean
+}
+
+export interface AdvancedNodesQuery {
+  nodeIds?: string[]
+  event?: string
+  driver?: string
+  hours?: number
+  fromTs?: number
+  toTs?: number
+  order?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+  includeStats?: boolean
+}
+
+export interface AdvancedSchedulesQuery {
+  scheduleId?: string
+  deviceIds?: string[]
+  eventType?: string
+  status?: string
+  hours?: number
+  fromTs?: number
+  toTs?: number
+  order?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+  includeStats?: boolean
+}
+
+export interface AdvancedEventsQuery {
+  topic?: string
+  sender?: string
+  q?: string
+  hours?: number
+  fromTs?: number
+  toTs?: number
+  order?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+  includeStats?: boolean
+}
+
+export interface DeleteHistoryPayload {
+  table?: HistoryTableCategory
+  tables?: HistoryTableCategory[]
+  ids?: number[]
+  from_ts?: number
+  to_ts?: number
+  device_ids?: string[]
+  battery_ids?: string[]
+  node_ids?: string[]
+  schedule_id?: string
+  topic?: string
+  sender?: string
+  source?: string
+  status?: string
+  unit?: string
+  charge_state?: string
+  event?: string
+  event_type?: string
+  q?: string
+  only_errors?: boolean
+  min_value?: number
+  max_value?: number
+  outside_range?: boolean
+  confirm_delete_all?: boolean
+  dry_run?: boolean
+}
+
+export interface CompactHistoryPayload {
+  table: 'measurements' | 'batteries'
+  older_than_days?: number
+  before_ts?: number
+  bucket_seconds: number
+  entity_ids?: string[]
+  dry_run?: boolean
+}
+
+export interface RenameEntityPayload {
+  table: 'measurements' | 'batteries' | 'actuators' | 'schedules' | 'nodes'
+  old_id: string
+  new_id: string
+  dry_run?: boolean
+}
+
+export interface ExportHistoryParams {
+  table: HistoryTableCategory
+  format?: 'csv' | 'json'
+  ids?: number[]
+  hours?: number
+  fromTs?: number
+  toTs?: number
+  deviceIds?: string[]
+  batteryIds?: string[]
+  nodeIds?: string[]
+  scheduleId?: string
+  topic?: string
+  sender?: string
+  source?: string
+  status?: string
+  unit?: string
+  chargeState?: string
+  event?: string
+  eventType?: string
+  q?: string
+  onlyErrors?: boolean
+  minValue?: number
+  maxValue?: number
+  outsideRange?: boolean
+  order?: 'asc' | 'desc'
+  maxRows?: number
+}
+
+export const fetchStorageStats = (signal?: AbortSignal) =>
+  apiFetch<StorageStats>('/history/storage-stats', StorageStatsSchema, { signal })
+
+export const queryAdvancedMeasurements = (q: AdvancedMeasurementsQuery, signal?: AbortSignal) => {
+  const params = new URLSearchParams()
+  if (q.deviceIds?.length) params.append('device_id', q.deviceIds.join(','))
+  if (q.nodeId) params.append('node_id', q.nodeId)
+  if (q.hours !== undefined) params.append('hours', String(q.hours))
+  if (q.fromTs !== undefined) params.append('from_ts', String(q.fromTs))
+  if (q.toTs !== undefined) params.append('to_ts', String(q.toTs))
+  if (q.status) params.append('status', q.status)
+  if (q.onlyErrors) params.append('only_errors', 'true')
+  if (q.unit) params.append('unit', q.unit)
+  if (q.minValue !== undefined) params.append('min_value', String(q.minValue))
+  if (q.maxValue !== undefined) params.append('max_value', String(q.maxValue))
+  if (q.outsideRange) params.append('outside_range', 'true')
+  params.append('sort_by', q.sortBy || 'timestamp')
+  params.append('order', q.order || 'desc')
+  params.append('limit', String(q.limit ?? 50))
+  params.append('offset', String(q.offset ?? 0))
+  if (q.includeStats) params.append('include_stats', 'true')
+
+  return apiFetch<PaginatedMeasurements>(
+    `/history/measurements?${params.toString()}`,
+    PaginatedMeasurementsSchema,
+    { signal }
+  )
+}
+
+export const fetchMeasurementsSeries = (q: MeasurementsSeriesQuery, signal?: AbortSignal) => {
+  const params = new URLSearchParams()
+  if (q.deviceIds?.length) params.append('device_id', q.deviceIds.join(','))
+  if (q.hours !== undefined) params.append('hours', String(q.hours))
+  if (q.fromTs !== undefined) params.append('from_ts', String(q.fromTs))
+  if (q.toTs !== undefined) params.append('to_ts', String(q.toTs))
+  if (q.bucketSeconds !== undefined) params.append('bucket_seconds', String(q.bucketSeconds))
+  if (q.maxPoints !== undefined) params.append('max_points', String(q.maxPoints))
+
+  return apiFetch<MeasurementSeriesResponse>(
+    `/history/measurements/series?${params.toString()}`,
+    MeasurementSeriesResponseSchema,
+    { signal }
+  )
+}
+
+export const queryAdvancedBatteries = (q: AdvancedBatteriesQuery, signal?: AbortSignal) => {
+  const params = new URLSearchParams()
+  if (q.batteryIds?.length) params.append('battery_id', q.batteryIds.join(','))
+  if (q.provider) params.append('provider', q.provider)
+  if (q.hours !== undefined) params.append('hours', String(q.hours))
+  if (q.fromTs !== undefined) params.append('from_ts', String(q.fromTs))
+  if (q.toTs !== undefined) params.append('to_ts', String(q.toTs))
+  if (q.chargeState) params.append('charge_state', q.chargeState)
+  if (q.onlyFaults) params.append('only_faults', 'true')
+  if (q.minSoc !== undefined) params.append('min_soc', String(q.minSoc))
+  if (q.maxSoc !== undefined) params.append('max_soc', String(q.maxSoc))
+  if (q.minVoltage !== undefined) params.append('min_voltage', String(q.minVoltage))
+  if (q.maxVoltage !== undefined) params.append('max_voltage', String(q.maxVoltage))
+  if (q.minDeltaMv !== undefined) params.append('min_delta_mv', String(q.minDeltaMv))
+  if (q.outsideRange) params.append('outside_range', 'true')
+  params.append('sort_by', q.sortBy || 'timestamp')
+  params.append('order', q.order || 'desc')
+  params.append('limit', String(q.limit ?? 50))
+  params.append('offset', String(q.offset ?? 0))
+  if (q.includeStats) params.append('include_stats', 'true')
+
+  return apiFetch<PaginatedBatteriesHistory>(
+    `/history/batteries?${params.toString()}`,
+    PaginatedBatteriesHistorySchema,
+    { signal }
+  )
+}
+
+export const queryAdvancedActuators = (q: AdvancedActuatorsQuery, signal?: AbortSignal) => {
+  const params = new URLSearchParams()
+  if (q.deviceIds?.length) params.append('device_id', q.deviceIds.join(','))
+  if (q.source) params.append('source', q.source)
+  if (q.state) params.append('state', q.state)
+  if (q.userId) params.append('user_id', q.userId)
+  if (q.q) params.append('q', q.q)
+  if (q.hours !== undefined) params.append('hours', String(q.hours))
+  if (q.fromTs !== undefined) params.append('from_ts', String(q.fromTs))
+  if (q.toTs !== undefined) params.append('to_ts', String(q.toTs))
+  params.append('order', q.order || 'desc')
+  params.append('limit', String(q.limit ?? 50))
+  params.append('offset', String(q.offset ?? 0))
+  if (q.includeStats) params.append('include_stats', 'true')
+
+  return apiFetch<PaginatedActuators>(
+    `/history/actuators?${params.toString()}`,
+    PaginatedActuatorsSchema,
+    { signal }
+  )
+}
+
+export const queryAdvancedNodes = (q: AdvancedNodesQuery, signal?: AbortSignal) => {
+  const params = new URLSearchParams()
+  if (q.nodeIds?.length) params.append('node_id', q.nodeIds.join(','))
+  if (q.event) params.append('event', q.event)
+  if (q.driver) params.append('driver', q.driver)
+  if (q.hours !== undefined) params.append('hours', String(q.hours))
+  if (q.fromTs !== undefined) params.append('from_ts', String(q.fromTs))
+  if (q.toTs !== undefined) params.append('to_ts', String(q.toTs))
+  params.append('order', q.order || 'desc')
+  params.append('limit', String(q.limit ?? 50))
+  params.append('offset', String(q.offset ?? 0))
+  if (q.includeStats) params.append('include_stats', 'true')
+
+  return apiFetch<PaginatedNodes>(
+    `/history/nodes?${params.toString()}`,
+    PaginatedNodesSchema,
+    { signal }
+  )
+}
+
+export const queryAdvancedSchedules = (q: AdvancedSchedulesQuery, signal?: AbortSignal) => {
+  const params = new URLSearchParams()
+  if (q.scheduleId) params.append('schedule_id', q.scheduleId)
+  if (q.deviceIds?.length) params.append('device_id', q.deviceIds.join(','))
+  if (q.eventType) params.append('event_type', q.eventType)
+  if (q.status) params.append('status', q.status)
+  if (q.hours !== undefined) params.append('hours', String(q.hours))
+  if (q.fromTs !== undefined) params.append('from_ts', String(q.fromTs))
+  if (q.toTs !== undefined) params.append('to_ts', String(q.toTs))
+  params.append('order', q.order || 'desc')
+  params.append('limit', String(q.limit ?? 50))
+  params.append('offset', String(q.offset ?? 0))
+  if (q.includeStats) params.append('include_stats', 'true')
+
+  return apiFetch<PaginatedSchedulesHistory>(
+    `/history/schedules?${params.toString()}`,
+    PaginatedSchedulesHistorySchema,
+    { signal }
+  )
+}
+
+export const queryAdvancedEvents = (q: AdvancedEventsQuery, signal?: AbortSignal) => {
+  const params = new URLSearchParams()
+  if (q.topic) params.append('topic', q.topic)
+  if (q.sender) params.append('sender', q.sender)
+  if (q.q) params.append('q', q.q)
+  if (q.hours !== undefined) params.append('hours', String(q.hours))
+  if (q.fromTs !== undefined) params.append('from_ts', String(q.fromTs))
+  if (q.toTs !== undefined) params.append('to_ts', String(q.toTs))
+  params.append('order', q.order || 'desc')
+  params.append('limit', String(q.limit ?? 50))
+  params.append('offset', String(q.offset ?? 0))
+  if (q.includeStats) params.append('include_stats', 'true')
+
+  return apiFetch<PaginatedEvents>(
+    `/history/events?${params.toString()}`,
+    PaginatedEventsSchema,
+    { signal }
+  )
+}
+
+export const deleteSingleHistoryRecord = (table: HistoryTableCategory, recordId: number) =>
+  apiFetch<{ success: boolean; table: string; deleted_id: number; deleted_count: number }>(
+    `/history/${encodeURIComponent(table)}/${recordId}`,
+    undefined,
+    { method: 'DELETE' }
+  )
+
+export const deleteHistoryRecords = (payload: DeleteHistoryPayload) =>
+  apiFetch<DeleteHistoryResponse>('/history/delete', DeleteHistoryResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const compactHistoryRecords = (payload: CompactHistoryPayload) =>
+  apiFetch<CompactHistoryResponse>('/history/compact', CompactHistoryResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const renameHistoryEntity = (payload: RenameEntityPayload) =>
+  apiFetch<RenameEntityResponse>('/history/rename-device', RenameEntityResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+
+export const purgeHistoryRecords = (retentionDays: number, tables?: HistoryTableCategory[]) => {
+  const params = new URLSearchParams()
+  params.append('retention_days', String(retentionDays))
+  if (tables?.length) {
+    tables.forEach((t) => params.append('tables', t))
+  }
+  return apiFetch<PurgeHistoryResponse>(
+    `/history/purge?${params.toString()}`,
+    PurgeHistoryResponseSchema,
+    { method: 'POST' }
+  )
+}
+
+export const runSqliteMaintenance = (action: 'checkpoint' | 'vacuum') =>
+  apiFetch<MaintenanceResponse>('/history/maintenance', MaintenanceResponseSchema, {
+    method: 'POST',
+    body: JSON.stringify({ action }),
+  })
+
+export const exportHistoryFile = async (p: ExportHistoryParams): Promise<void> => {
+  const params = new URLSearchParams()
+  const fmt = p.format || 'csv'
+  params.append('table', p.table)
+  params.append('format', fmt)
+  if (p.ids?.length) params.append('ids', p.ids.join(','))
+  if (p.hours !== undefined) params.append('hours', String(p.hours))
+  if (p.fromTs !== undefined) params.append('from_ts', String(p.fromTs))
+  if (p.toTs !== undefined) params.append('to_ts', String(p.toTs))
+  if (p.deviceIds?.length) params.append('device_id', p.deviceIds.join(','))
+  if (p.batteryIds?.length) params.append('battery_id', p.batteryIds.join(','))
+  if (p.nodeIds?.length) params.append('node_id', p.nodeIds.join(','))
+  if (p.scheduleId) params.append('schedule_id', p.scheduleId)
+  if (p.topic) params.append('topic', p.topic)
+  if (p.sender) params.append('sender', p.sender)
+  if (p.source) params.append('source', p.source)
+  if (p.status) params.append('status', p.status)
+  if (p.unit) params.append('unit', p.unit)
+  if (p.chargeState) params.append('charge_state', p.chargeState)
+  if (p.event) params.append('event', p.event)
+  if (p.eventType) params.append('event_type', p.eventType)
+  if (p.q) params.append('q', p.q)
+  if (p.onlyErrors) params.append('only_errors', 'true')
+  if (p.minValue !== undefined) params.append('min_value', String(p.minValue))
+  if (p.maxValue !== undefined) params.append('max_value', String(p.maxValue))
+  if (p.outsideRange) params.append('outside_range', 'true')
+  params.append('order', p.order || 'desc')
+  if (p.maxRows !== undefined) params.append('max_rows', String(p.maxRows))
+
+  const url = `/api/terranode/history/export?${params.toString()}`
+  const fallback = `terranode_${p.table}_export.${fmt}`
+  await downloadAuthenticatedFile(url, fallback)
 }
 
