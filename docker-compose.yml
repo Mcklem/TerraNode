@@ -1,0 +1,84 @@
+services:
+
+  terranode-controller:
+    security_opt:
+      - apparmor=unconfined
+    container_name: terranode-controller
+    build:
+      context: .
+      dockerfile: Dockerfile.controller
+    restart: unless-stopped
+    init: true
+
+    working_dir: /app/iot_controller
+
+    environment:
+      TZ: Europe/Madrid
+      ENABLE_API: "true"
+      API_HOST: "0.0.0.0"
+      API_PORT: "8000"
+      API_SECRET_KEY: "${TERRANODE_API_KEY}"
+      DBUS_SYSTEM_BUS_ADDRESS: "unix:path=/run/dbus/system_bus_socket"
+
+    volumes:
+      - ./iot_controller:/app/iot_controller
+      - ./iot_hardware:/app/iot_hardware
+      - /run/dbus:/run/dbus:ro
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    networks:
+      - terranode
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 8000), 5).close()"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  terranode-web:
+    container_name: terranode-web
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    restart: unless-stopped
+    init: true
+
+    environment:
+      TZ: Europe/Madrid
+      NODE_ENV: production
+      TERRANODE_API_URL: "http://terranode-controller:8000"
+      TERRANODE_API_KEY: "${TERRANODE_API_KEY}"
+
+    ports:
+      - "3000:3000"
+
+    depends_on:
+      terranode-controller:
+        condition: service_healthy
+
+    networks:
+      - terranode
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  terranode:
+    name: terranode
+    driver: bridge

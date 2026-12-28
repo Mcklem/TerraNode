@@ -1,0 +1,26 @@
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libffi-dev \
+    libbluetooth-dev \
+    libglib2.0-dev \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app/iot_controller
+
+COPY iot_controller/requirements.txt .
+
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY iot_controller/ /app/iot_controller/
+COPY iot_hardware/ /app/iot_hardware/
+
+EXPOSE 8000
+
+CMD ["python", "main.py"]
